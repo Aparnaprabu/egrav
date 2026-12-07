@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import List
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(PROJECT_ROOT / ".env")
+load_dotenv(PROJECT_ROOT / "backend" / ".env")
+
+
+def _parse_cors_origins(raw: str) -> List[str]:
+    origins = [item.strip() for item in (raw or "*").split(",") if item.strip()]
+    return origins or ["*"]
+
+
+class Settings:
+    @property
+    def llm_provider(self) -> str:
+        return os.getenv("EGRAV_LLM_PROVIDER", "openai")
+
+    @property
+    def llm_model(self) -> str:
+        return os.getenv("EGRAV_LLM_MODEL", "gpt-4o-mini")
+
+    @property
+    def gemini_api_key(self) -> str:
+        return os.getenv("GEMINI_API_KEY", "").strip()
+
+    @property
+    def openai_api_key(self) -> str:
+        return os.getenv("OPENAI_API_KEY", "").strip()
+
+    @property
+    def anthropic_api_key(self) -> str:
+        return os.getenv("ANTHROPIC_API_KEY", "").strip()
+
+    @property
+    def openai_compatible_base_url(self) -> str:
+        return os.getenv("OPENAI_COMPATIBLE_BASE_URL", "").strip()
+
+    @property
+    def openai_compatible_api_key(self) -> str:
+        return os.getenv("OPENAI_COMPATIBLE_API_KEY", "").strip()
+
+    @property
+    def ollama_base_url(self) -> str:
+        return os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip()
+
+    @property
+    def semantic_scholar_api_key(self) -> str:
+        return os.getenv("SEMANTIC_SCHOLAR_API_KEY", "").strip()
+
+    @property
+    def openalex_email(self) -> str:
+        return os.getenv("OPENALEX_EMAIL", "").strip()
+
+    @property
+    def embedding_mode(self) -> str:
+        return os.getenv("EGRAV_EMBEDDING_MODE", "tfidf_faiss")
+
+    @property
+    def sentence_transformer_model(self) -> str:
+        return os.getenv(
+            "EGRAV_SENTENCE_TRANSFORMER_MODEL", "allenai/scibert_scivocab_uncased"
+        )
+
+    @property
+    def db_path(self) -> str:
+        return str(
+            Path(os.getenv("EGRAV_DB_PATH", str(PROJECT_ROOT / "backend" / "egrav.db")))
+        )
+
+    @property
+    def max_pdf_papers(self) -> int:
+        return int(os.getenv("EGRAV_MAX_PDF_PAPERS", "4"))
+
+    @property
+    def host(self) -> str:
+        return os.getenv("HOST", "0.0.0.0")
+
+    @property
+    def port(self) -> int:
+        return int(os.getenv("PORT", "8000"))
+
+    @property
+    def cors_origins(self) -> List[str]:
+        return _parse_cors_origins(os.getenv("CORS_ORIGINS", "*"))
+
+    @property
+    def serve_frontend(self) -> bool:
+        return os.getenv("SERVE_FRONTEND", "false").lower() == "true"
+
+
+settings = Settings()
