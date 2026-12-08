@@ -3,11 +3,24 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import List
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(PROJECT_ROOT / ".env")
-load_dotenv(PROJECT_ROOT / "backend" / ".env")
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = BACKEND_DIR.parent
+
+
+def _load_env_file(env_path: Path) -> None:
+    """Load non-empty variables from an env file without overriding existing OS env vars."""
+    if not env_path.is_file():
+        return
+    for key, value in dotenv_values(env_path).items():
+        if value is not None and value.strip() and not os.getenv(key, "").strip():
+            os.environ[key] = value.strip()
+
+
+# Load backend/.env relative to this file (independent of CWD), then optional root .env fallback.
+_load_env_file(BACKEND_DIR / ".env")
+_load_env_file(PROJECT_ROOT / ".env")
 
 
 def _parse_cors_origins(raw: str) -> List[str]:
@@ -69,7 +82,7 @@ class Settings:
     @property
     def db_path(self) -> str:
         return str(
-            Path(os.getenv("EGRAV_DB_PATH", str(PROJECT_ROOT / "backend" / "egrav.db")))
+            Path(os.getenv("EGRAV_DB_PATH", str(BACKEND_DIR / "egrav.db")))
         )
 
     @property

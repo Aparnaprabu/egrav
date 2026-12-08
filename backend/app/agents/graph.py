@@ -44,7 +44,10 @@ async def run_egrav_pipeline(
     request: AnalysisRequest,
     emit: EmitFn,
 ) -> EGRAVReport:
-    llm_client = LLMClient(request.llm_config)
+    async def on_llm_retry(msg: str) -> None:
+        await emit("agent_progress", {"agent": "llm", "message": msg})
+
+    llm_client = LLMClient(request.llm_config, on_retry=on_llm_retry)
     llm_client.validate_config()
 
     initial_state: EGRAVState = {
@@ -72,6 +75,7 @@ async def run_egrav_pipeline(
         extractions=final_state["extractions"],
         comparative_analysis=final_state["comparative_analysis"],
         proposed_gaps=final_state["proposed_gaps"],
+        gap_generation_note=final_state.get("gap_generation_note", ""),
         validated_gaps=final_state["validated_gaps"],
         ablation=final_state.get("ablation"),
         executive_summary=final_state.get("executive_summary", ""),

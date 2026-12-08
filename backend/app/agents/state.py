@@ -30,6 +30,7 @@ class EGRAVState(TypedDict, total=False):
     extractions: List[PaperExtraction]
     comparative_analysis: ComparativeAnalysis
     proposed_gaps: List[ProposedGap]
+    gap_generation_note: str
     validated_gaps: List[ValidatedGap]
     ablation: Optional[AblationComparison]
     executive_summary: str

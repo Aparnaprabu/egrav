@@ -1,17 +1,35 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import random
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 
 from app.config import settings
 from app.schemas import LLMConfig
 
+logger = logging.getLogger("egrav.llm")
+
+MAX_ATTEMPTS = 3
+BASE_BACKOFF_SECONDS = 1.5
+
+RetryTelemetryFn = Callable[[str], Awaitable[None]]
+
 
 class LLMConfigurationError(RuntimeError):
     """Raised when no valid server-side LLM API key or endpoint is configured."""
+
+
+class LLMAuthenticationError(LLMConfigurationError):
+    """Raised when the upstream provider rejects the configured server-side API key."""
+
+
+class LLMProviderError(RuntimeError):
+    """Raised when the upstream LLM provider fails (e.g., quota exhausted, 4xx/5xx, network)."""
 
 
 PROVIDER_ENV_VAR = {
@@ -21,13 +39,65 @@ PROVIDER_ENV_VAR = {
     "openai_compatible": "OPENAI_COMPATIBLE_API_KEY",
 }
 
+DEFAULT_PROVIDER_MODEL = {
+    "openai": "gpt-4o-mini",
+    "gemini": "gemini-3.5-flash-lite",
+    "anthropic": "claude-3-5-sonnet-latest",
+    "ollama": "llama3.1",
+    "openai_compatible": "llama-3.3-70b-versatile",
+}
+
+
+def compute_backoff_with_jitter(attempt_index: int) -> float:
+    """Exponential backoff (attempt_index=0 -> ~1.5s, 1 -> ~3.0s) plus random jitter."""
+    base = BASE_BACKOFF_SECONDS * (2**attempt_index)
+    jitter = random.uniform(0.15, 0.75)
+    return round(base + jitter, 2)
+
+
+def _is_permanent_quota_error(error_text: str) -> bool:
+    lower = error_text.lower()
+    if any(tok in lower for tok in ("insufficient_quota", "billing", "limit: 0", "free_tier_requests")):
+        return True
+    if "quota" in lower and "exceeded" in lower and "per minute" not in lower and "rate" not in lower:
+        return True
+    return False
+
+
+def _extract_error_detail(resp: httpx.Response) -> str:
+    raw = resp.text[:500]
+    try:
+        data = resp.json()
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict):
+                status = err.get("status")
+                msg = err.get("message")
+                if status and msg:
+                    return f"{status}: {msg}"
+                if msg:
+                    return str(msg)
+    except Exception:
+        pass
+    return raw
+
 
 class LLMClient:
-    def __init__(self, config: Optional[LLMConfig] = None) -> None:
+    def __init__(
+        self,
+        config: Optional[LLMConfig] = None,
+        on_retry: Optional[RetryTelemetryFn] = None,
+    ) -> None:
         self.provider = (config.provider if config else settings.llm_provider).lower()
-        self.model = config.model if config and config.model else settings.llm_model
+        if config and config.model:
+            self.model = config.model.strip()
+        elif self.provider == settings.llm_provider.lower():
+            self.model = settings.llm_model
+        else:
+            self.model = DEFAULT_PROVIDER_MODEL.get(self.provider, settings.llm_model)
         self.temperature = config.temperature if config else 0.2
         self.base_url = (config.base_url if config and config.base_url else "").strip()
+        self.on_retry = on_retry
 
         # API keys are strictly loaded from server-side environment variables only.
         self.api_key = ""
@@ -50,6 +120,15 @@ class LLMClient:
         if self.api_key and self.api_key in text:
             return text.replace(self.api_key, "[REDACTED]")
         return text
+
+    async def _emit_telemetry(self, message: str) -> None:
+        safe_msg = self._mask_secret(message)
+        logger.warning(safe_msg)
+        if self.on_retry:
+            try:
+                await self.on_retry(safe_msg)
+            except Exception:
+                pass
 
     def validate_config(self) -> None:
         if self.provider in {"gemini", "openai", "anthropic"} and not self.api_key:
@@ -84,7 +163,7 @@ class LLMClient:
             if self.provider == "ollama":
                 return await self._call_ollama(system_prompt, user_prompt, json_mode)
         except httpx.HTTPError as exc:
-            raise RuntimeError(
+            raise LLMProviderError(
                 f"Upstream {self.provider} HTTP error: {self._mask_secret(str(exc))}"
             ) from exc
 
@@ -107,7 +186,7 @@ class LLMClient:
     async def _call_gemini(
         self, system_prompt: str, user_prompt: str, json_mode: bool, max_tokens: int
     ) -> str:
-        model = self.model or "gemini-2.5-flash"
+        model = (self.model or "gemini-3.5-flash-lite").removeprefix("models/")
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent"
@@ -125,18 +204,66 @@ class LLMClient:
             "generationConfig": generation_config,
         }
         headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
+
         async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(
-                    f"Gemini API error ({resp.status_code}): {self._mask_secret(resp.text[:500])}"
-                )
-            data = resp.json()
-        candidates = data.get("candidates", [])
-        if not candidates:
-            raise RuntimeError(f"Gemini returned empty candidates: {data}")
-        parts = candidates[0].get("content", {}).get("parts", [])
-        return "".join(p.get("text", "") for p in parts)
+            for attempt in range(MAX_ATTEMPTS):
+                try:
+                    resp = await client.post(url, headers=headers, json=payload)
+                except httpx.TimeoutException as exc:
+                    if attempt < MAX_ATTEMPTS - 1:
+                        delay = compute_backoff_with_jitter(attempt)
+                        await self._emit_telemetry(
+                            f"Gemini request timeout on '{model}' (attempt {attempt + 1}/{MAX_ATTEMPTS}); retrying in {delay}s..."
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    msg = f"Gemini request timed out after {MAX_ATTEMPTS} attempts on '{model}': {exc}"
+                    await self._emit_telemetry(msg)
+                    raise LLMProviderError(msg) from exc
+
+                # Permanent auth errors: never retry
+                if resp.status_code in {401, 403}:
+                    raise LLMAuthenticationError(
+                        f"Gemini authentication failed ({resp.status_code}). Check GEMINI_API_KEY on the backend."
+                    )
+
+                detail = self._mask_secret(_extract_error_detail(resp))
+
+                # Transient 503 or non-quota 429: exponential backoff + jitter up to MAX_ATTEMPTS
+                if resp.status_code in {429, 503}:
+                    if resp.status_code == 429 and _is_permanent_quota_error(detail):
+                        msg = f"Gemini quota exhausted (429): {detail}"
+                        await self._emit_telemetry(msg)
+                        raise LLMProviderError(msg)
+
+                    if attempt < MAX_ATTEMPTS - 1:
+                        delay = compute_backoff_with_jitter(attempt)
+                        await self._emit_telemetry(
+                            f"Gemini transient {resp.status_code} on '{model}' ({detail[:120]}) — "
+                            f"attempt {attempt + 1}/{MAX_ATTEMPTS}, retrying in {delay}s..."
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+
+                    msg = (
+                        f"Gemini API failed after {MAX_ATTEMPTS} attempts ({resp.status_code}) "
+                        f"on '{model}': {detail}"
+                    )
+                    await self._emit_telemetry(msg)
+                    raise LLMProviderError(msg)
+
+                # Other 4xx/5xx permanent/unexpected errors: do not retry
+                if resp.status_code >= 400:
+                    raise LLMProviderError(f"Gemini API error ({resp.status_code}): {detail}")
+
+                data = resp.json()
+                candidates = data.get("candidates", [])
+                if not candidates:
+                    raise LLMProviderError(f"Gemini returned empty candidates: {data}")
+                parts = candidates[0].get("content", {}).get("parts", [])
+                return "".join(p.get("text", "") for p in parts)
+
+        raise LLMProviderError(f"Gemini request failed after {MAX_ATTEMPTS} attempts.")
 
     async def _call_openai_compat(
         self, system_prompt: str, user_prompt: str, json_mode: bool, max_tokens: int
@@ -159,13 +286,32 @@ class LLMClient:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         async with httpx.AsyncClient(timeout=120.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code >= 400:
-                raise RuntimeError(
-                    f"OpenAI API error ({resp.status_code}): {self._mask_secret(resp.text[:500])}"
-                )
-            data = resp.json()
-        return data["choices"][0]["message"]["content"]
+            for attempt in range(MAX_ATTEMPTS):
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code in {401, 403}:
+                    raise LLMAuthenticationError(
+                        f"OpenAI authentication failed ({resp.status_code}). Verify OPENAI_API_KEY in backend/.env or environment variables."
+                    )
+                detail = self._mask_secret(_extract_error_detail(resp))
+                if resp.status_code in {429, 503}:
+                    if resp.status_code == 429 and _is_permanent_quota_error(detail):
+                        raise LLMProviderError(f"OpenAI API rate/quota error (429): {detail}")
+                    if attempt < MAX_ATTEMPTS - 1:
+                        delay = compute_backoff_with_jitter(attempt)
+                        await self._emit_telemetry(
+                            f"OpenAI transient {resp.status_code} on '{self.model}' — "
+                            f"attempt {attempt + 1}/{MAX_ATTEMPTS}, retrying in {delay}s..."
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    msg = f"OpenAI API failed after {MAX_ATTEMPTS} attempts ({resp.status_code}): {detail}"
+                    await self._emit_telemetry(msg)
+                    raise LLMProviderError(msg)
+                if resp.status_code >= 400:
+                    raise LLMProviderError(f"OpenAI API error ({resp.status_code}): {detail}")
+                data = resp.json()
+                return data["choices"][0]["message"]["content"]
+        raise LLMProviderError(f"OpenAI request failed after {MAX_ATTEMPTS} attempts.")
 
     async def _call_anthropic(
         self, system_prompt: str, user_prompt: str, max_tokens: int
@@ -185,8 +331,12 @@ class LLMClient:
         }
         async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code in {401, 403}:
+                raise LLMAuthenticationError(
+                    f"Anthropic authentication failed ({resp.status_code}). Check ANTHROPIC_API_KEY on the backend."
+                )
             if resp.status_code >= 400:
-                raise RuntimeError(
+                raise LLMProviderError(
                     f"Anthropic API error ({resp.status_code}): {self._mask_secret(resp.text[:500])}"
                 )
             data = resp.json()
@@ -210,7 +360,7 @@ class LLMClient:
         async with httpx.AsyncClient(timeout=180.0) as client:
             resp = await client.post(url, json=payload)
             if resp.status_code >= 400:
-                raise RuntimeError(f"Ollama API error ({resp.status_code}): {resp.text[:500]}")
+                raise LLMProviderError(f"Ollama API error ({resp.status_code}): {resp.text[:500]}")
             data = resp.json()
         return data.get("message", {}).get("content", "")
 

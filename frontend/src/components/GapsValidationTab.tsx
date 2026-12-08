@@ -12,22 +12,46 @@ import { EGRAVReport, ValidatedGap, ValidationStatus } from "../types";
 import { StatusBadge } from "./StatusBadge";
 
 const RELATION_STYLE: Record<string, { label: string; cls: string }> = {
+  directly_addresses: {
+    label: "Directly Addresses Gap",
+    cls: "bg-rose-50 text-rose-700 border-rose-200",
+  },
   addresses_gap: {
-    label: "Addresses Gap",
+    label: "Directly Addresses Gap",
     cls: "bg-rose-50 text-rose-700 border-rose-200",
   },
   partially_addresses: {
-    label: "Partially Addresses",
+    label: "Partially Addresses Gap",
     cls: "bg-amber-50 text-amber-700 border-amber-200",
   },
-  supports_novelty: {
-    label: "Supports Novelty",
-    cls: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  contextual_only: {
+    label: "Contextual Background Only",
+    cls: "bg-slate-100 text-slate-700 border-slate-200",
   },
   contextual: {
-    label: "Contextual",
-    cls: "bg-slate-100 text-slate-600 border-slate-200",
+    label: "Contextual Background Only",
+    cls: "bg-slate-100 text-slate-700 border-slate-200",
   },
+  supports_novelty: {
+    label: "Contextual Background Only",
+    cls: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  },
+  irrelevant: {
+    label: "Irrelevant (Excluded)",
+    cls: "bg-slate-100 text-slate-400 border-slate-200",
+  },
+};
+
+const DOMAIN_TIER_STYLE: Record<string, { label: string; cls: string }> = {
+  direct_evidence: { label: "Direct Domain", cls: "bg-indigo-50 text-indigo-700" },
+  related_domain: { label: "Related Domain", cls: "bg-blue-50 text-blue-700" },
+  irrelevant: { label: "Off-Domain", cls: "bg-slate-100 text-slate-500" },
+};
+
+const IMPL_STATUS_STYLE: Record<string, { label: string; cls: string }> = {
+  implemented_solution: { label: "Implemented Solution", cls: "bg-emerald-50 text-emerald-700" },
+  discusses_only: { label: "Discusses Only", cls: "bg-amber-50 text-amber-700" },
+  contextual: { label: "Contextual Task", cls: "bg-slate-100 text-slate-600" },
 };
 
 const NLI_STYLE: Record<string, { label: string; cls: string }> = {
@@ -99,8 +123,11 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
       </div>
 
       {filtered.length === 0 && (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-          No research gaps match the selected status filter.
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
+          {report.validated_gaps.length === 0
+            ? report.gap_generation_note ||
+              "No candidate research gaps were identified from the available evidence."
+            : "No research gaps match the selected status filter."}
         </div>
       )}
 
@@ -123,12 +150,18 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                     {gap.gap_id}
                   </span>
                   <StatusBadge status={gap.status} />
+                  {gap.evidence_strength_level && (
+                    <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                      {gap.evidence_strength_level}
+                    </span>
+                  )}
                   <span className="font-mono text-xs text-slate-500">
-                    Confidence: {Math.round(gap.confidence_score * 100)}%
+                    Validation Score: {Math.round(gap.confidence_score * 100)}%
                   </span>
                   <span className="font-mono text-xs text-slate-500">
-                    · {gap.adversarial_papers_checked} disjoint counter-evidence papers
+                    · {gap.adversarial_papers_checked} relevant counter-evidence papers
                     {gap.excluded_leakage_papers ? ` (${gap.excluded_leakage_papers} initial-corpus excluded)` : ""}
+                    {gap.excluded_irrelevant_papers ? ` · ${gap.excluded_irrelevant_papers} off-domain excluded` : ""}
                   </span>
                 </div>
                 <h3 className="text-base font-semibold text-slate-900">{gap.title}</h3>
@@ -141,6 +174,99 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
 
             {isOpen && (
               <div className="space-y-5 border-t border-slate-200 bg-slate-50/50 p-5">
+                {/* Before Validation -> Counter-Evidence -> After Validation Evolution */}
+                {gap.evolution && (
+                  <div className="rounded-xl border border-indigo-200 bg-white p-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-indigo-700">
+                      Gap Evolution: Before Validation &rarr; Counter-Evidence &rarr; After Validation
+                    </h4>
+                    <div className="mt-3 grid gap-3 md:grid-cols-3">
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                        <span className="font-mono text-[10px] font-semibold uppercase text-slate-500">
+                          1. Before Validation (Original)
+                        </span>
+                        <p className="mt-1 font-medium text-slate-900">
+                          {gap.evolution.original_gap_statement}
+                        </p>
+                        <p className="mt-1.5 font-mono text-[10px] text-slate-500">
+                          Initial papers: {gap.evolution.initial_supporting_papers.join(", ") || "None"} ·
+                          Score: {Math.round(gap.evolution.initial_confidence * 100)}%
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-xs">
+                        <span className="font-mono text-[10px] font-semibold uppercase text-amber-800">
+                          2. Counter-Evidence Discovered
+                        </span>
+                        <p className="mt-1 text-slate-800">{gap.evolution.counter_evidence_summary}</p>
+                        {gap.evolution.components_addressed.length > 0 && (
+                          <p className="mt-1.5 text-[11px] text-amber-900">
+                            <span className="font-semibold">Addressed: </span>
+                            {gap.evolution.components_addressed.join("; ")}
+                          </p>
+                        )}
+                      </div>
+                      <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 text-xs">
+                        <span className="font-mono text-[10px] font-semibold uppercase text-indigo-800">
+                          3. After Validation ({gap.evolution.final_validation_status})
+                        </span>
+                        <p className="mt-1 font-medium text-slate-900">
+                          {gap.evolution.refined_gap_statement}
+                        </p>
+                        {gap.evolution.components_insufficiently_investigated.length > 0 && (
+                          <p className="mt-1.5 text-[11px] text-indigo-900">
+                            <span className="font-semibold">Still Open: </span>
+                            {gap.evolution.components_insufficiently_investigated.join("; ")}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Component-Wise Validation */}
+                {gap.component_assessments && gap.component_assessments.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 bg-white p-4">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Component-Wise Gap Validation ({gap.component_assessments.length})
+                    </h4>
+                    <div className="mt-2.5 grid gap-2.5 md:grid-cols-2">
+                      {gap.component_assessments.map((ca) => (
+                        <div
+                          key={ca.component_id}
+                          className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="font-mono text-[11px] font-semibold text-slate-700">
+                              {ca.component_id}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                ca.status === "addressed"
+                                  ? "bg-rose-100 text-rose-800"
+                                  : ca.status === "partially_addressed"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-emerald-100 text-emerald-800"
+                              }`}
+                            >
+                              {ca.status.replace(/_/g, " ")}
+                            </span>
+                          </div>
+                          <p className="mt-1 font-semibold text-slate-900">{ca.component_statement}</p>
+                          <p className="mt-1 text-slate-600">{ca.explanation}</p>
+                          {ca.supporting_paper_ids.length > 0 && (
+                            <p className="mt-1 font-mono text-[10px] text-slate-500">
+                              Evidence: {ca.supporting_paper_ids.join(", ")}
+                              {ca.supporting_passage_ids.length
+                                ? ` (${ca.supporting_passage_ids.join(", ")})`
+                                : ""}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Initial Proposal vs Adversarial Verdict */}
                 <div className="grid gap-4 lg:grid-cols-2">
                   <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -151,6 +277,24 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                     <p className="mt-2 text-sm leading-relaxed text-slate-700">
                       {proposed?.rationale || gap.description}
                     </p>
+                    {proposed?.already_addressed_summary && (
+                      <p className="mt-2 text-xs text-slate-600">
+                        <span className="font-semibold text-slate-800">Addressed by analyzed papers: </span>
+                        {proposed.already_addressed_summary}
+                      </p>
+                    )}
+                    {proposed?.insufficiently_investigated_summary && (
+                      <p className="mt-1.5 text-xs text-slate-600">
+                        <span className="font-semibold text-slate-800">Insufficiently investigated: </span>
+                        {proposed.insufficiently_investigated_summary}
+                      </p>
+                    )}
+                    {proposed?.potential_research_direction && (
+                      <p className="mt-1.5 text-xs text-slate-600">
+                        <span className="font-semibold text-slate-800">Potential direction: </span>
+                        {proposed.potential_research_direction}
+                      </p>
+                    )}
                     {proposed?.evidence_quotes && proposed.evidence_quotes.length > 0 && (
                       <div className="mt-3 space-y-1.5">
                         <p className="text-[11px] font-semibold uppercase text-slate-400">
@@ -188,6 +332,20 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                     <p className="mt-2 text-sm leading-relaxed text-slate-700">
                       {gap.synthesis_reasoning}
                     </p>
+
+                    {gap.confidence_explanation && (
+                      <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700">
+                        <span className="font-semibold text-slate-900">Confidence Basis: </span>
+                        {gap.confidence_explanation}
+                      </p>
+                    )}
+
+                    {gap.contextual_exclusion_notes && (
+                      <p className="mt-2 rounded-lg border border-blue-200 bg-blue-50/50 p-2.5 text-xs text-blue-900">
+                        <span className="font-semibold">Contextual Evidence Handling: </span>
+                        {gap.contextual_exclusion_notes}
+                      </p>
+                    )}
 
                     <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 text-xs text-amber-900">
                       <div className="flex items-center gap-1.5 font-semibold">
@@ -234,11 +392,16 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                   ) : (
                     <div className="grid gap-3 md:grid-cols-2">
                       {gap.evidence_papers.map((ep) => {
-                        const rel = RELATION_STYLE[ep.relation] || RELATION_STYLE.contextual;
+                        const rel = RELATION_STYLE[ep.relation] || RELATION_STYLE.contextual_only;
+                        const tier = ep.domain_relevance ? DOMAIN_TIER_STYLE[ep.domain_relevance] : undefined;
                         return (
                           <div
                             key={ep.paper_id}
-                            className="rounded-xl border border-slate-200 bg-white p-4"
+                            className={`rounded-xl border p-4 ${
+                              ep.relation === "irrelevant"
+                                ? "border-slate-200 bg-slate-50/60 opacity-75"
+                                : "border-slate-200 bg-white"
+                            }`}
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="flex flex-wrap items-center gap-1.5">
@@ -250,6 +413,18 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                                 >
                                   {rel.label}
                                 </span>
+                                {tier && (
+                                  <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${tier.cls}`}>
+                                    {tier.label}
+                                  </span>
+                                )}
+                                {ep.implementation_status && IMPL_STATUS_STYLE[ep.implementation_status] && (
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${IMPL_STATUS_STYLE[ep.implementation_status].cls}`}
+                                  >
+                                    {IMPL_STATUS_STYLE[ep.implementation_status].label}
+                                  </span>
+                                )}
                                 <span className="font-mono text-[11px] text-slate-400">
                                   {ep.year || "N/A"} · {ep.source}
                                 </span>

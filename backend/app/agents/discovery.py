@@ -5,9 +5,10 @@ from typing import List
 
 from app.agents.state import EGRAVState
 from app.config import settings
+from app.llm.client import LLMConfigurationError, LLMProviderError
 from app.nlp.vector_store import PassageVectorStore
 from app.retrieval.pdf_parser import enrich_paper_passages
-from app.retrieval.scholarly import discover_papers
+from app.retrieval.scholarly import discover_papers, verify_paper_metadata
 from app.schemas import DiscoveryStats
 
 
@@ -17,12 +18,15 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
     req = state["request"]
     llm = state["llm_client"]
 
+    # Respect exact user-selected paper count (strictly capped at 15)
+    requested_count = min(max(req.max_papers, 3), 15)
+
     await emit(
         "agent_started",
         {
             "agent": "discovery",
             "label": "Agent 1: Literature Discovery",
-            "message": f"Expanding topic '{req.topic}' and querying OpenAlex, Semantic Scholar & arXiv...",
+            "message": f"Expanding topic '{req.topic}' and querying OpenAlex, Semantic Scholar & arXiv (selecting up to {requested_count} papers)...",
         },
     )
 
@@ -43,22 +47,35 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
         for q in q_data.get("queries", [])[:2]:
             if isinstance(q, str) and q.strip() and q.strip().lower() != req.topic.lower():
                 queries.append(q.strip())
+    except (LLMConfigurationError, LLMProviderError):
+        raise
     except Exception:
         if req.domain_filter:
             queries.append(f"{req.topic} {req.domain_filter}")
 
-    ranked_papers, total_raw, dupes, source_counts = await discover_papers(
+    ranked_papers, total_raw, dupes, source_counts, source_statuses, rejected_cnt, eligible_cnt = await discover_papers(
         queries=queries,
         year_from=req.year_from,
-        per_source_limit=10,
-        max_results=req.max_papers,
+        per_source_limit=12,
+        max_results=requested_count,
         ranking_query=req.topic,
         id_prefix="P",
+        return_status=True,
+        filter_irrelevant=True,
     )
 
     if not ranked_papers:
         raise RuntimeError(
-            f"No scholarly papers found for topic '{req.topic}' across OpenAlex, Semantic Scholar, and arXiv."
+            f"No domain-relevant scholarly papers found for topic '{req.topic}' across OpenAlex, Semantic Scholar, and arXiv."
+        )
+
+    selection_note = (
+        f"Selected {len(ranked_papers)} of {eligible_cnt} eligible domain-relevant papers (user requested {requested_count})."
+    )
+    if len(ranked_papers) < requested_count:
+        selection_note = (
+            f"Only {len(ranked_papers)} relevant papers met domain criteria out of {requested_count} requested "
+            f"({rejected_cnt} off-topic candidates rejected rather than padding)."
         )
 
     await emit(
@@ -66,16 +83,19 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
         {
             "agent": "discovery",
             "message": (
-                f"Retrieved {total_raw} raw records, removed {dupes} duplicates, "
-                f"selected top {len(ranked_papers)} papers. Parsing open-access PDFs & passages..."
+                f"Retrieved {total_raw} raw records (OpenAlex: {source_counts.get('openalex', 0)}, "
+                f"Semantic Scholar: {source_counts.get('semantic_scholar', 0)} [{source_statuses.get('semantic_scholar', 'n/a')}], "
+                f"arXiv: {source_counts.get('arxiv', 0)}), removed {dupes} duplicates, "
+                f"rejected {rejected_cnt} off-topic. Verifying metadata & open-access PDFs for {len(ranked_papers)} papers..."
             ),
         },
     )
 
+    await verify_paper_metadata(ranked_papers)
     enriched = await enrich_paper_passages(
         ranked_papers,
         fetch_pdfs=req.fetch_pdfs,
-        max_pdf_papers=settings.max_pdf_papers,
+        max_pdf_papers=requested_count if req.fetch_pdfs else 0,
     )
 
     all_passages = [psg for p in enriched for psg in p.passages]
@@ -88,16 +108,23 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
     active_emb_mode = await vector_store.build(all_passages)
 
     full_text_count = sum(1 for p in enriched if p.access_type == "full_text_pdf")
-    abstract_only_count = len(enriched) - full_text_count
+    partial_text_count = sum(1 for p in enriched if p.access_type == "partial_text")
+    abstract_only_count = sum(1 for p in enriched if p.access_type == "abstract_only")
 
     stats = DiscoveryStats(
+        requested_papers=requested_count,
         total_raw_retrieved=total_raw,
         duplicates_removed=dupes,
+        rejected_irrelevant_papers=rejected_cnt,
+        eligible_papers=eligible_cnt,
         final_selected=len(enriched),
         full_text_pdfs_parsed=full_text_count,
+        partial_text_papers=partial_text_count,
         abstract_only_papers=abstract_only_count,
         total_passages_indexed=len(all_passages),
+        selection_note=selection_note,
         sources_breakdown=source_counts,
+        sources_status=source_statuses,
     )
 
     elapsed = round(time.perf_counter() - t0, 2)
@@ -112,7 +139,8 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
             "stats": stats.model_dump(),
             "message": (
                 f"Selected {len(enriched)} papers ({full_text_count} full-text PDF, "
-                f"{abstract_only_count} abstract-only) with {len(all_passages)} indexed passages."
+                f"{partial_text_count} partial-text, {abstract_only_count} abstract-only) "
+                f"with {len(all_passages)} indexed passages."
             ),
         },
     )

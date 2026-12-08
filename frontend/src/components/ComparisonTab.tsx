@@ -34,6 +34,47 @@ export const ComparisonTab: React.FC<{ report: EGRAVReport }> = ({ report }) => 
         </div>
       </div>
 
+      {/* Underexplored Areas & Conflicting / Complementary Findings */}
+      {(comp.underexplored_areas.length > 0 ||
+        (comp.conflicting_or_complementary_findings?.length ?? 0) > 0) && (
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Areas Receiving Limited Attention
+            </h3>
+            <ul className="mt-3 list-disc space-y-1.5 pl-4 text-sm text-slate-700">
+              {comp.underexplored_areas.map((u, i) => (
+                <li key={i}>{u}</li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Conflicting or Complementary Findings
+            </h3>
+            <ul className="mt-3 list-disc space-y-1.5 pl-4 text-sm text-slate-700">
+              {(comp.conflicting_or_complementary_findings || []).map((f, i) => (
+                <li key={i}>{f}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {(comp.dataset_and_setting_differences?.length ?? 0) > 0 && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Differences from Datasets, Experimental Conditions &amp; Evaluation Settings
+          </h3>
+          <ul className="mt-3 list-disc space-y-1.5 pl-4 text-sm text-slate-700">
+            {(comp.dataset_and_setting_differences || []).map((d, i) => (
+              <li key={i}>{d}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* Shared Limitations */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
         <h3 className="text-sm font-semibold text-slate-900">

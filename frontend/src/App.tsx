@@ -68,9 +68,14 @@ export default function App() {
       const saved = localStorage.getItem("egrav_llm_config");
       if (saved) {
         const parsed = JSON.parse(saved) as Record<string, unknown>;
+        const provider = (parsed.provider as LLMConfig["provider"]) || "openai";
+        let model = typeof parsed.model === "string" && parsed.model ? parsed.model : "gpt-4o-mini";
+        if (provider === "gemini" && model === "gemini-2.5-flash") {
+          model = "gemini-3.5-flash-lite";
+        }
         return {
-          provider: (parsed.provider as LLMConfig["provider"]) || "openai",
-          model: typeof parsed.model === "string" && parsed.model ? parsed.model : "gpt-4o-mini",
+          provider,
+          model,
           base_url: typeof parsed.base_url === "string" ? parsed.base_url : "",
           temperature: typeof parsed.temperature === "number" ? parsed.temperature : 0.2,
         };
@@ -281,7 +286,10 @@ export default function App() {
               {llmConfig.provider}/{llmConfig.model}
             </span>
             <button
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => {
+                loadSidebarAndHealth();
+                setSettingsOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Settings className="h-4 w-4" />

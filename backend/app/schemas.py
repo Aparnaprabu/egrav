@@ -24,7 +24,7 @@ class AnalysisRequest(BaseModel):
     topic: str = Field(..., min_length=3, max_length=500)
     domain_filter: Optional[str] = None
     year_from: Optional[int] = Field(default=2019, ge=1970, le=2030)
-    max_papers: int = Field(default=8, ge=3, le=18)
+    max_papers: int = Field(default=8, ge=3, le=15)
     max_gaps: int = Field(default=5, ge=2, le=8)
     fetch_pdfs: bool = True
     include_ablation: bool = True
@@ -55,7 +55,11 @@ class PaperRecord(BaseModel):
     sources_merged: List[str] = Field(default_factory=list)
     citation_count: int = 0
     relevance_score: float = 0.0
-    access_type: Literal["full_text_pdf", "abstract_only"] = "abstract_only"
+    access_type: Literal["full_text_pdf", "partial_text", "abstract_only"] = "abstract_only"
+    full_text_failure_reason: Optional[str] = None
+    candidate_pdf_urls: List[str] = Field(default_factory=list)
+    metadata_verified: bool = False
+    metadata_sources: List[str] = Field(default_factory=list)
     passages: List[Passage] = Field(default_factory=list)
 
 
@@ -70,12 +74,20 @@ class PaperExtraction(BaseModel):
     title: str
     year: Optional[int] = None
     url: str
-    access_type: Literal["full_text_pdf", "abstract_only"] = "abstract_only"
+    access_type: Literal["full_text_pdf", "partial_text", "abstract_only"] = "abstract_only"
+    analysis_scope: str = "Abstract-only analysis (full text unavailable)"
+    paper_type: Literal[
+        "empirical_study", "survey_or_review", "theoretical_or_framework", "unclear"
+    ] = "unclear"
     research_objectives: List[str] = Field(default_factory=list)
     problem_addressed: str = ""
     methodologies: List[str] = Field(default_factory=list)
+    models_and_algorithms: List[str] = Field(default_factory=list)
     datasets_used: List[str] = Field(default_factory=list)
+    evaluation_metrics: List[str] = Field(default_factory=list)
     experimental_results: List[str] = Field(default_factory=list)
+    own_experimental_results: List[str] = Field(default_factory=list)
+    quoted_literature_results: List[str] = Field(default_factory=list)
     limitations: List[EvidenceClaim] = Field(default_factory=list)
     future_directions: List[EvidenceClaim] = Field(default_factory=list)
     key_findings: List[EvidenceClaim] = Field(default_factory=list)
@@ -98,6 +110,9 @@ class ComparativeAnalysis(BaseModel):
     approach_differences: List[str] = Field(default_factory=list)
     shared_limitations: List[SharedLimitationItem] = Field(default_factory=list)
     underexplored_areas: List[str] = Field(default_factory=list)
+    conflicting_or_complementary_findings: List[str] = Field(default_factory=list)
+    dataset_and_setting_differences: List[str] = Field(default_factory=list)
+    evidence_citations: List[str] = Field(default_factory=list)
     suggested_future_directions: List[str] = Field(default_factory=list)
     comparison_matrix: List[ComparativeMatrixRow] = Field(default_factory=list)
 
@@ -107,6 +122,10 @@ class ProposedGap(BaseModel):
     title: str
     description: str
     rationale: str
+    already_addressed_summary: str = ""
+    insufficiently_investigated_summary: str = ""
+    potential_research_direction: str = ""
+    uncertainty_notes: str = ""
     evidence_paper_ids: List[str] = Field(default_factory=list)
     evidence_passage_ids: List[str] = Field(default_factory=list)
     evidence_quotes: List[str] = Field(default_factory=list)
@@ -129,27 +148,77 @@ class ValidationEvidencePaper(BaseModel):
     title: str
     year: Optional[int] = None
     authors: List[str] = Field(default_factory=list)
+    doi: Optional[str] = None
     url: str
     source: str
-    relation: Literal["addresses_gap", "partially_addresses", "supports_novelty", "contextual"]
+    domain_relevance: Literal["direct_evidence", "related_domain", "irrelevant"] = "related_domain"
+    domain_relevance_score: float = 0.0
+    relation: Literal[
+        "directly_addresses",
+        "partially_addresses",
+        "contextual_only",
+        "irrelevant",
+        "addresses_gap",
+        "supports_novelty",
+        "contextual",
+    ] = "contextual_only"
     relevance_explanation: str
     objectives_comparison: str = ""
     methods_comparison: str = ""
     datasets_comparison: str = ""
+    experimental_conditions_comparison: str = ""
+    implementation_status: Literal["implemented_solution", "discusses_only", "contextual"] = "contextual"
     overlap_score: float = 0.0
     matched_passages: List[MatchedPassage] = Field(default_factory=list)
+
+
+class GapComponentAssessment(BaseModel):
+    component_id: str
+    component_statement: str
+    status: Literal["addressed", "partially_addressed", "insufficiently_investigated"]
+    supporting_paper_ids: List[str] = Field(default_factory=list)
+    supporting_passage_ids: List[str] = Field(default_factory=list)
+    explanation: str = ""
+
+
+class GapEvolution(BaseModel):
+    original_gap_statement: str
+    initial_supporting_papers: List[str] = Field(default_factory=list)
+    initial_supporting_passages: List[str] = Field(default_factory=list)
+    initial_confidence: float = 0.5
+    adversarial_queries: List[str] = Field(default_factory=list)
+    counter_evidence_summary: str = ""
+    evidence_classifications: Dict[str, int] = Field(default_factory=dict)
+    components_addressed: List[str] = Field(default_factory=list)
+    components_insufficiently_investigated: List[str] = Field(default_factory=list)
+    final_validation_status: ValidationStatus
+    refined_gap_statement: str
+    recommended_research_direction: str = ""
 
 
 class ValidatedGap(BaseModel):
     gap_id: str
     title: str
     description: str
+    refined_gap_statement: str = ""
     status: ValidationStatus
+    evidence_strength_level: Literal[
+        "Strong evidence",
+        "Partial evidence",
+        "Contextual evidence",
+        "Insufficient evidence",
+    ] = "Insufficient evidence"
     confidence_score: float = Field(ge=0.0, le=1.0)
+    confidence_breakdown: Dict[str, Any] = Field(default_factory=dict)
+    confidence_explanation: str = ""
     uncertainty_notes: str
+    contextual_exclusion_notes: str = ""
     search_queries_used: List[str] = Field(default_factory=list)
     adversarial_papers_checked: int = 0
     excluded_leakage_papers: int = 0
+    excluded_irrelevant_papers: int = 0
+    component_assessments: List[GapComponentAssessment] = Field(default_factory=list)
+    evolution: Optional[GapEvolution] = None
     evidence_papers: List[ValidationEvidencePaper] = Field(default_factory=list)
     evidence_passage_ids: List[str] = Field(default_factory=list)
     synthesis_reasoning: str
@@ -172,13 +241,19 @@ class AblationComparison(BaseModel):
 
 
 class DiscoveryStats(BaseModel):
+    requested_papers: int = 0
     total_raw_retrieved: int = 0
     duplicates_removed: int = 0
+    rejected_irrelevant_papers: int = 0
+    eligible_papers: int = 0
     final_selected: int = 0
     full_text_pdfs_parsed: int = 0
+    partial_text_papers: int = 0
     abstract_only_papers: int = 0
     total_passages_indexed: int = 0
+    selection_note: str = ""
     sources_breakdown: Dict[str, int] = Field(default_factory=dict)
+    sources_status: Dict[str, str] = Field(default_factory=dict)
 
 
 class EGRAVReport(BaseModel):
@@ -196,6 +271,7 @@ class EGRAVReport(BaseModel):
     extractions: List[PaperExtraction] = Field(default_factory=list)
     comparative_analysis: ComparativeAnalysis = Field(default_factory=ComparativeAnalysis)
     proposed_gaps: List[ProposedGap] = Field(default_factory=list)
+    gap_generation_note: str = ""
     validated_gaps: List[ValidatedGap] = Field(default_factory=list)
     ablation: Optional[AblationComparison] = None
     executive_summary: str = ""

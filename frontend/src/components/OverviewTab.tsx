@@ -50,6 +50,29 @@ export const OverviewTab: React.FC<{
         </div>
 
         <p className="mt-4 text-sm leading-relaxed text-slate-700">{report.executive_summary}</p>
+        {stats.selection_note && (
+          <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            <span className="font-semibold text-slate-700">Selection note: </span>
+            {stats.selection_note}
+          </p>
+        )}
+        {stats.sources_breakdown && Object.keys(stats.sources_breakdown).length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs">
+            <span className="font-semibold text-slate-500">Scholarly Sources Queried:</span>
+            {Object.entries(stats.sources_breakdown).map(([src, count]) => {
+              const st = stats.sources_status?.[src];
+              return (
+                <span
+                  key={src}
+                  className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700"
+                >
+                  {src}: {count}
+                  {st ? ` (${st})` : ""}
+                </span>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Key Metrics Grid */}
@@ -63,7 +86,7 @@ export const OverviewTab: React.FC<{
             {stats.total_raw_retrieved}
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            {stats.duplicates_removed} duplicates merged
+            {stats.duplicates_removed} dupes · {stats.rejected_irrelevant_papers ?? 0} rejected
           </p>
         </div>
 
@@ -72,9 +95,15 @@ export const OverviewTab: React.FC<{
             <BookOpen className="h-4 w-4 text-indigo-600" />
             Papers Analyzed
           </div>
-          <p className="mt-2 font-mono text-2xl font-bold text-slate-900">{stats.final_selected}</p>
+          <p className="mt-2 font-mono text-2xl font-bold text-slate-900">
+            {stats.final_selected}
+            {stats.requested_papers ? (
+              <span className="text-sm font-normal text-slate-400">/{stats.requested_papers}</span>
+            ) : null}
+          </p>
           <p className="mt-1 text-xs text-slate-500">
-            {stats.full_text_pdfs_parsed} full PDF · {stats.abstract_only_papers} abstract
+            {stats.full_text_pdfs_parsed} full · {stats.partial_text_papers ?? 0} partial ·{" "}
+            {stats.abstract_only_papers} abstract
           </p>
         </div>
 

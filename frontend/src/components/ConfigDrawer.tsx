@@ -15,7 +15,7 @@ interface Props {
 
 const PROVIDER_DEFAULTS: Record<LLMProviderType, string> = {
   openai: "gpt-4o-mini",
-  gemini: "gemini-2.5-flash",
+  gemini: "gemini-3.5-flash-lite",
   anthropic: "claude-3-5-sonnet-latest",
   ollama: "llama3.1",
   openai_compatible: "llama-3.3-70b-versatile",
@@ -23,7 +23,7 @@ const PROVIDER_DEFAULTS: Record<LLMProviderType, string> = {
 
 const PROVIDER_MODELS: Record<LLMProviderType, string[]> = {
   openai: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1"],
-  gemini: ["gemini-2.5-flash", "gemini-2.5-pro"],
+  gemini: ["gemini-3.5-flash-lite"],
   anthropic: ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"],
   ollama: ["llama3.1", "qwen2.5", "mistral"],
   openai_compatible: ["llama-3.3-70b-versatile", "mixtral-8x7b-32768"],

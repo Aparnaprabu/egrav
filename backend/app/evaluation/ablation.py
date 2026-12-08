@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Dict, List
 
-from app.llm.client import LLMClient
+from app.llm.client import LLMClient, LLMConfigurationError, LLMProviderError
 from app.nlp.vector_store import PassageVectorStore
 from app.schemas import AblationComparison, BaselineGapItem, PaperRecord, ValidatedGap
 
@@ -20,6 +20,8 @@ async def _basic_llm_baseline(topic: str, llm: LLMClient, max_gaps: int) -> List
             max_tokens=900,
         )
         items = resp.get("gaps") or []
+    except (LLMConfigurationError, LLMProviderError):
+        raise
     except Exception:
         items = []
 
@@ -62,6 +64,8 @@ async def _rag_only_baseline(
             max_tokens=1000,
         )
         items = resp.get("gaps") or []
+    except (LLMConfigurationError, LLMProviderError):
+        raise
     except Exception:
         items = []
 
@@ -109,6 +113,8 @@ async def _single_agent_baseline(
             max_tokens=1100,
         )
         items = resp.get("gaps") or []
+    except (LLMConfigurationError, LLMProviderError):
+        raise
     except Exception:
         items = []
 

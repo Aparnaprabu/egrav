@@ -48,7 +48,11 @@ export interface PaperRecord {
   sources_merged: string[];
   citation_count: number;
   relevance_score: number;
-  access_type: "full_text_pdf" | "abstract_only";
+  access_type: "full_text_pdf" | "partial_text" | "abstract_only";
+  full_text_failure_reason?: string | null;
+  candidate_pdf_urls?: string[];
+  metadata_verified?: boolean;
+  metadata_sources?: string[];
   passages: Passage[];
 }
 
@@ -63,12 +67,18 @@ export interface PaperExtraction {
   title: string;
   year?: number | null;
   url: string;
-  access_type: "full_text_pdf" | "abstract_only";
+  access_type: "full_text_pdf" | "partial_text" | "abstract_only";
+  analysis_scope?: string;
+  paper_type?: "empirical_study" | "survey_or_review" | "theoretical_or_framework" | "unclear";
   research_objectives: string[];
   problem_addressed: string;
   methodologies: string[];
+  models_and_algorithms?: string[];
   datasets_used: string[];
+  evaluation_metrics?: string[];
   experimental_results: string[];
+  own_experimental_results?: string[];
+  quoted_literature_results?: string[];
   limitations: EvidenceClaim[];
   future_directions: EvidenceClaim[];
   key_findings: EvidenceClaim[];
@@ -91,6 +101,9 @@ export interface ComparativeAnalysis {
   approach_differences: string[];
   shared_limitations: SharedLimitationItem[];
   underexplored_areas: string[];
+  conflicting_or_complementary_findings?: string[];
+  dataset_and_setting_differences?: string[];
+  evidence_citations?: string[];
   suggested_future_directions: string[];
   comparison_matrix: ComparativeMatrixRow[];
 }
@@ -100,6 +113,10 @@ export interface ProposedGap {
   title: string;
   description: string;
   rationale: string;
+  already_addressed_summary?: string;
+  insufficiently_investigated_summary?: string;
+  potential_research_direction?: string;
+  uncertainty_notes?: string;
   evidence_paper_ids: string[];
   evidence_passage_ids: string[];
   evidence_quotes: string[];
@@ -126,27 +143,75 @@ export interface ValidationEvidencePaper {
   title: string;
   year?: number | null;
   authors: string[];
+  doi?: string | null;
   url: string;
   source: string;
-  relation: "addresses_gap" | "partially_addresses" | "supports_novelty" | "contextual";
+  domain_relevance?: "direct_evidence" | "related_domain" | "irrelevant";
+  domain_relevance_score?: number;
+  relation:
+    | "directly_addresses"
+    | "partially_addresses"
+    | "contextual_only"
+    | "irrelevant"
+    | "addresses_gap"
+    | "supports_novelty"
+    | "contextual";
   relevance_explanation: string;
   objectives_comparison?: string;
   methods_comparison?: string;
   datasets_comparison?: string;
+  experimental_conditions_comparison?: string;
+  implementation_status?: "implemented_solution" | "discusses_only" | "contextual";
   overlap_score?: number;
   matched_passages: MatchedPassage[];
+}
+
+export interface GapComponentAssessment {
+  component_id: string;
+  component_statement: string;
+  status: "addressed" | "partially_addressed" | "insufficiently_investigated";
+  supporting_paper_ids: string[];
+  supporting_passage_ids: string[];
+  explanation: string;
+}
+
+export interface GapEvolution {
+  original_gap_statement: string;
+  initial_supporting_papers: string[];
+  initial_supporting_passages: string[];
+  initial_confidence: number;
+  adversarial_queries: string[];
+  counter_evidence_summary: string;
+  evidence_classifications: Record<string, number>;
+  components_addressed: string[];
+  components_insufficiently_investigated: string[];
+  final_validation_status: ValidationStatus;
+  refined_gap_statement: string;
+  recommended_research_direction: string;
 }
 
 export interface ValidatedGap {
   gap_id: string;
   title: string;
   description: string;
+  refined_gap_statement?: string;
   status: ValidationStatus;
+  evidence_strength_level?:
+    | "Strong evidence"
+    | "Partial evidence"
+    | "Contextual evidence"
+    | "Insufficient evidence";
   confidence_score: number;
+  confidence_breakdown?: Record<string, number | string>;
+  confidence_explanation?: string;
   uncertainty_notes: string;
+  contextual_exclusion_notes?: string;
   search_queries_used: string[];
   adversarial_papers_checked: number;
   excluded_leakage_papers?: number;
+  excluded_irrelevant_papers?: number;
+  component_assessments?: GapComponentAssessment[];
+  evolution?: GapEvolution | null;
   evidence_papers: ValidationEvidencePaper[];
   evidence_passage_ids: string[];
   synthesis_reasoning: string;
@@ -169,13 +234,19 @@ export interface AblationComparison {
 }
 
 export interface DiscoveryStats {
+  requested_papers?: number;
   total_raw_retrieved: number;
   duplicates_removed: number;
+  rejected_irrelevant_papers?: number;
+  eligible_papers?: number;
   final_selected: number;
   full_text_pdfs_parsed: number;
+  partial_text_papers?: number;
   abstract_only_papers: number;
   total_passages_indexed: number;
+  selection_note?: string;
   sources_breakdown: Record<string, number>;
+  sources_status?: Record<string, string>;
 }
 
 export interface EGRAVReport {
@@ -193,6 +264,7 @@ export interface EGRAVReport {
   extractions: PaperExtraction[];
   comparative_analysis: ComparativeAnalysis;
   proposed_gaps: ProposedGap[];
+  gap_generation_note?: string;
   validated_gaps: ValidatedGap[];
   ablation?: AblationComparison | null;
   executive_summary: string;

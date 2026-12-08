@@ -57,10 +57,16 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                       className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                         p.access_type === "full_text_pdf"
                           ? "bg-emerald-50 text-emerald-700"
+                          : p.access_type === "partial_text"
+                          ? "bg-amber-50 text-amber-800"
                           : "bg-slate-100 text-slate-600"
                       }`}
                     >
-                      {p.access_type === "full_text_pdf" ? "Full-Text PDF" : "Abstract Only"}
+                      {p.access_type === "full_text_pdf"
+                        ? "Full-Text PDF"
+                        : p.access_type === "partial_text"
+                        ? "Partial-Text PDF"
+                        : "Abstract Only"}
                     </span>
                     <span className="font-mono text-[11px] text-slate-500">
                       {p.year || "N/A"}
@@ -105,6 +111,11 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                   <span className="font-mono text-xs text-slate-500">
                     {selectedPaper.year || "N/A"} · {selectedPaper.venue || "Scholarly Source"}
                   </span>
+                  {selectedPaper.doi && (
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                      DOI: {selectedPaper.doi}
+                    </span>
+                  )}
                 </div>
                 <h3 className="mt-2 text-lg font-semibold text-slate-900">
                   {selectedPaper.title}
@@ -112,6 +123,11 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                 <p className="mt-1 text-xs text-slate-500">
                   {selectedPaper.authors.join(", ") || "Authors unavailable"}
                 </p>
+                {selectedPaper.full_text_failure_reason && (
+                  <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-1 text-[11px] text-amber-900">
+                    Access limitation: {selectedPaper.full_text_failure_reason}
+                  </p>
+                )}
               </div>
               <div className="flex shrink-0 gap-2">
                 {selectedPaper.pdf_url && (
@@ -141,42 +157,129 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
 
             {selectedExtraction && (
               <div className="space-y-3 border-t border-slate-200 pt-4">
-                <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Problem Addressed
+                    Research Problem
                   </h4>
-                  <p className="mt-1 text-sm text-slate-700">
-                    {selectedExtraction.problem_addressed}
-                  </p>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                      selectedExtraction.access_type === "full_text_pdf"
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-amber-50 text-amber-800"
+                    }`}
+                  >
+                    {selectedExtraction.analysis_scope ||
+                      (selectedExtraction.access_type === "full_text_pdf"
+                        ? "Full-text PDF analysis"
+                        : "Abstract-only analysis (full text unavailable)")}
+                  </span>
                 </div>
+                <p className="text-sm text-slate-700">{selectedExtraction.problem_addressed}</p>
+
+                {selectedExtraction.research_objectives.length > 0 && (
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Research Objectives
+                    </h4>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
+                      {selectedExtraction.research_objectives.map((o, i) => (
+                        <li key={i}>{o}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div className="rounded-xl bg-slate-50 p-3">
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      Methodologies & Algorithms
+                      Methodologies
                     </h4>
                     <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
                       {selectedExtraction.methodologies.length ? (
                         selectedExtraction.methodologies.map((m, i) => <li key={i}>{m}</li>)
                       ) : (
-                        <li>Not explicitly detailed in available text</li>
+                        <li>Not reported in available text</li>
                       )}
                     </ul>
                   </div>
 
                   <div className="rounded-xl bg-slate-50 p-3">
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                      Datasets & Benchmarks
+                      Models &amp; Algorithms
+                    </h4>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
+                      {selectedExtraction.models_and_algorithms?.length ? (
+                        selectedExtraction.models_and_algorithms.map((m, i) => <li key={i}>{m}</li>)
+                      ) : (
+                        <li>Not reported in available text</li>
+                      )}
+                    </ul>
+                  </div>
+
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Datasets Used
                     </h4>
                     <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
                       {selectedExtraction.datasets_used.length ? (
                         selectedExtraction.datasets_used.map((d, i) => <li key={i}>{d}</li>)
                       ) : (
-                        <li>Not specified in available text</li>
+                        <li>Not reported in available text</li>
+                      )}
+                    </ul>
+                  </div>
+
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Evaluation Metrics
+                    </h4>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
+                      {selectedExtraction.evaluation_metrics?.length ? (
+                        selectedExtraction.evaluation_metrics.map((m, i) => <li key={i}>{m}</li>)
+                      ) : (
+                        <li>Not reported in available text</li>
                       )}
                     </ul>
                   </div>
                 </div>
+
+                {(selectedExtraction.own_experimental_results?.length ||
+                  selectedExtraction.experimental_results.length > 0) && (
+                  <div className="rounded-xl bg-slate-50 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        Own Experimental Results
+                      </h4>
+                      {selectedExtraction.paper_type && (
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                          {selectedExtraction.paper_type}
+                        </span>
+                      )}
+                    </div>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
+                      {(selectedExtraction.own_experimental_results?.length
+                        ? selectedExtraction.own_experimental_results
+                        : selectedExtraction.experimental_results
+                      ).map((r, i) => (
+                        <li key={i}>{r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {selectedExtraction.quoted_literature_results &&
+                  selectedExtraction.quoted_literature_results.length > 0 && (
+                    <div className="rounded-xl border border-slate-200 bg-white p-3">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        Quoted Literature Results (from other studies)
+                      </h4>
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-600">
+                        {selectedExtraction.quoted_literature_results.map((r, i) => (
+                          <li key={i}>{r}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                 {selectedExtraction.limitations.length > 0 && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3">
@@ -200,6 +303,29 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                           {lim.evidence_quotes[0] && (
                             <p className="italic text-slate-600">&ldquo;{lim.evidence_quotes[0]}&rdquo;</p>
                           )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {selectedExtraction.future_directions.length > 0 && (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/30 p-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-blue-800">
+                      Future Research Directions
+                    </h4>
+                    <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
+                      {selectedExtraction.future_directions.map((fut, i) => (
+                        <li key={i} className="flex flex-wrap items-center gap-1.5">
+                          <span>{fut.claim}</span>
+                          {fut.passage_ids.map((pid) => (
+                            <span
+                              key={pid}
+                              className="rounded bg-blue-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-900"
+                            >
+                              {pid}
+                            </span>
+                          ))}
                         </li>
                       ))}
                     </ul>

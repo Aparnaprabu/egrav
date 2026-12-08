@@ -16,7 +16,7 @@ from app.agents.graph import run_egrav_pipeline
 from app.config import PROJECT_ROOT, settings
 from app.db import delete_run, get_report, init_db, list_runs, save_report
 from app.evaluation.metrics import compute_validation_metrics
-from app.llm.client import LLMConfigurationError
+from app.llm.client import LLMAuthenticationError, LLMConfigurationError, LLMProviderError
 from app.schemas import AnalysisRequest, EvaluationMetricsRequest
 
 
@@ -88,6 +88,8 @@ async def analyze_stream(request: AnalysisRequest):
             await emit("run_completed", {"run_id": run_id, "report": report.model_dump()})
         except LLMConfigurationError as exc:
             await emit("run_error", {"run_id": run_id, "error": str(exc), "code": "LLM_NOT_CONFIGURED"})
+        except LLMProviderError as exc:
+            await emit("run_error", {"run_id": run_id, "error": str(exc), "code": "LLM_PROVIDER_ERROR"})
         except Exception as exc:
             await emit("run_error", {"run_id": run_id, "error": str(exc), "code": "PIPELINE_ERROR"})
         finally:
@@ -118,8 +120,12 @@ async def analyze_sync(request: AnalysisRequest):
 
     try:
         report = await run_egrav_pipeline(run_id=run_id, request=request, emit=noop_emit)
+    except LLMAuthenticationError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LLMProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
