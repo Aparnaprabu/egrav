@@ -9,6 +9,7 @@ from app.schemas import (
     AnalysisRequest,
     ComparativeAnalysis,
     DiscoveryStats,
+    FailedPaperAnalysis,
     PaperExtraction,
     PaperRecord,
     ProposedGap,
@@ -28,6 +29,7 @@ class EGRAVState(TypedDict, total=False):
     discovery_stats: DiscoveryStats
     papers: List[PaperRecord]
     extractions: List[PaperExtraction]
+    failed_papers: List[FailedPaperAnalysis]
     comparative_analysis: ComparativeAnalysis
     proposed_gaps: List[ProposedGap]
     gap_generation_note: str

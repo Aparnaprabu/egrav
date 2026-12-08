@@ -11,6 +11,10 @@ export interface LLMConfig {
   model: string;
   base_url?: string;
   temperature: number;
+  fallback_enabled?: boolean;
+  fallback_provider?: LLMProviderType;
+  fallback_model?: string;
+  fallback_base_url?: string;
 }
 
 export interface AnalysisRequest {
@@ -129,6 +133,12 @@ export type NLILabel =
   | "supports_novelty"
   | "neutral";
 
+export type EvidencePassageCategory =
+  | "accepted_direct"
+  | "accepted_partial"
+  | "contextual"
+  | "rejected_irrelevant";
+
 export interface MatchedPassage {
   passage_id: string;
   section: string;
@@ -136,6 +146,7 @@ export interface MatchedPassage {
   similarity_score: number;
   nli_label: NLILabel;
   entailment_score: number;
+  evidence_category?: EvidencePassageCategory;
 }
 
 export interface ValidationEvidencePaper {
@@ -184,6 +195,7 @@ export interface GapEvolution {
   counter_evidence_summary: string;
   evidence_classifications: Record<string, number>;
   components_addressed: string[];
+  components_partially_addressed?: string[];
   components_insufficiently_investigated: string[];
   final_validation_status: ValidationStatus;
   refined_gap_statement: string;
@@ -214,6 +226,11 @@ export interface ValidatedGap {
   evolution?: GapEvolution | null;
   evidence_papers: ValidationEvidencePaper[];
   evidence_passage_ids: string[];
+  accepted_passage_ids?: string[];
+  contextual_passage_ids?: string[];
+  rejected_passage_ids?: string[];
+  consistency_checks?: string[];
+  source_statuses?: Record<string, string>;
   synthesis_reasoning: string;
   recommended_next_step: string;
 }
@@ -249,19 +266,32 @@ export interface DiscoveryStats {
   sources_status?: Record<string, string>;
 }
 
+export interface FailedPaperAnalysis {
+  paper_id: string;
+  title: string;
+  error_type: string;
+  reason: string;
+  provider: string;
+  model: string;
+  passage_ids: string[];
+}
+
 export interface EGRAVReport {
   run_id: string;
   topic: string;
   domain_filter?: string | null;
   year_from?: number | null;
   created_at: string;
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "partial" | "failed";
   llm_provider: string;
   llm_model: string;
+  providers_used?: string[];
+  llm_fallback_activations?: number;
   embedding_mode: string;
   discovery_stats: DiscoveryStats;
   papers: PaperRecord[];
   extractions: PaperExtraction[];
+  failed_papers?: FailedPaperAnalysis[];
   comparative_analysis: ComparativeAnalysis;
   proposed_gaps: ProposedGap[];
   gap_generation_note?: string;

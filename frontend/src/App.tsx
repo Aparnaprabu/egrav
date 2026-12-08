@@ -78,6 +78,12 @@ export default function App() {
           model,
           base_url: typeof parsed.base_url === "string" ? parsed.base_url : "",
           temperature: typeof parsed.temperature === "number" ? parsed.temperature : 0.2,
+          fallback_enabled: Boolean(parsed.fallback_enabled),
+          fallback_provider:
+            typeof parsed.fallback_provider === "string" && parsed.fallback_provider
+              ? (parsed.fallback_provider as LLMConfig["fallback_provider"])
+              : undefined,
+          fallback_model: typeof parsed.fallback_model === "string" ? parsed.fallback_model : undefined,
         };
       }
     } catch {
@@ -88,6 +94,7 @@ export default function App() {
       model: "gpt-4o-mini",
       base_url: "",
       temperature: 0.2,
+      fallback_enabled: false,
     };
   });
   const [embeddingMode, setEmbeddingMode] = useState<string>(() => {
@@ -112,6 +119,9 @@ export default function App() {
       model: llmConfig.model,
       base_url: llmConfig.base_url || "",
       temperature: llmConfig.temperature,
+      fallback_enabled: Boolean(llmConfig.fallback_enabled),
+      fallback_provider: llmConfig.fallback_provider,
+      fallback_model: llmConfig.fallback_model,
     };
     localStorage.setItem("egrav_llm_config", JSON.stringify(safeConfig));
   }, [llmConfig]);
@@ -180,7 +190,14 @@ export default function App() {
               prev.map((s) => (s.id === agent ? { ...s, status: "running", message: msg } : s))
             );
             if (msg) appendLog(agent, msg);
-          } else if (eventType === "agent_progress") {
+          } else if (
+            eventType === "agent_progress" ||
+            eventType === "paper_analysis_started" ||
+            eventType === "paper_analysis_completed" ||
+            eventType === "paper_analysis_failed" ||
+            eventType === "retry_triggered" ||
+            eventType === "provider_fallback"
+          ) {
             if (msg) appendLog(agent, msg);
           } else if (eventType === "agent_completed") {
             const dur =
@@ -195,7 +212,12 @@ export default function App() {
             const finalReport = payload.report as EGRAVReport;
             setReport(finalReport);
             setActiveTab("gaps");
-            appendLog("orchestrator", "Pipeline completed and saved to history.");
+            appendLog(
+              "orchestrator",
+              finalReport.status === "partial"
+                ? `Pipeline finished with PARTIAL paper analyses (${finalReport.failed_papers?.length || 0} failed); saved to history.`
+                : "Pipeline completed and saved to history."
+            );
             fetchRuns().then(setRuns).catch(() => {});
           } else if (eventType === "run_error") {
             const errMsg = String(payload.error || "Unknown pipeline error");

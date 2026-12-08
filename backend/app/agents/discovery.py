@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import logging
 import time
 from typing import List
 
 from app.agents.state import EGRAVState
 from app.config import settings
-from app.llm.client import LLMConfigurationError, LLMProviderError
+from app.llm.client import LLMConfigurationError, LLMProviderError, llm_log_context
 from app.nlp.vector_store import PassageVectorStore
 from app.retrieval.pdf_parser import enrich_paper_passages
 from app.retrieval.scholarly import discover_papers, verify_paper_metadata
 from app.schemas import DiscoveryStats
+
+logger = logging.getLogger("egrav.discovery")
 
 
 async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
@@ -31,27 +34,28 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
     )
 
     queries: List[str] = [req.topic]
-    try:
-        q_data = await llm.complete_json(
-            system_prompt=(
-                "You are an academic search strategist. Generate 2 concise scholarly search queries "
-                "for retrieving relevant research papers on the user's topic."
-            ),
-            user_prompt=(
-                f"Research topic: {req.topic}\n"
-                f"Domain filter: {req.domain_filter or 'None'}\n"
-                'Return JSON: {"queries": ["query 1", "query 2"]}'
-            ),
-            max_tokens=300,
-        )
-        for q in q_data.get("queries", [])[:2]:
-            if isinstance(q, str) and q.strip() and q.strip().lower() != req.topic.lower():
-                queries.append(q.strip())
-    except (LLMConfigurationError, LLMProviderError):
-        raise
-    except Exception:
-        if req.domain_filter:
-            queries.append(f"{req.topic} {req.domain_filter}")
+    with llm_log_context(run_id=state.get("run_id", ""), agent="discovery"):
+        try:
+            q_data = await llm.complete_json(
+                system_prompt=(
+                    "You are an academic search strategist. Generate 2 concise scholarly search queries "
+                    "for retrieving relevant research papers on the user's topic."
+                ),
+                user_prompt=(
+                    f"Research topic: {req.topic}\n"
+                    f"Domain filter: {req.domain_filter or 'None'}\n"
+                    'Return JSON: {"queries": ["query 1", "query 2"]}'
+                ),
+                max_tokens=300,
+            )
+            for q in q_data.get("queries", [])[:2]:
+                if isinstance(q, str) and q.strip() and q.strip().lower() != req.topic.lower():
+                    queries.append(q.strip())
+        except (LLMConfigurationError, LLMProviderError):
+            raise
+        except Exception:
+            if req.domain_filter:
+                queries.append(f"{req.topic} {req.domain_filter}")
 
     ranked_papers, total_raw, dupes, source_counts, source_statuses, rejected_cnt, eligible_cnt = await discover_papers(
         queries=queries,
@@ -64,7 +68,20 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
         filter_irrelevant=True,
     )
 
+    degraded_sources = [f"{src}={st}" for src, st in source_statuses.items() if st != "ok"]
+    if degraded_sources:
+        logger.warning(
+            "Discovery degraded sources | run_id=%s degraded=%s",
+            state.get("run_id", ""),
+            ",".join(degraded_sources),
+        )
+
     if not ranked_papers:
+        if source_statuses and all(st != "ok" for st in source_statuses.values()):
+            detail = ", ".join(f"{src}: {st}" for src, st in source_statuses.items())
+            raise RuntimeError(
+                f"All scholarly retrieval sources failed ({detail}) for topic '{req.topic}'."
+            )
         raise RuntimeError(
             f"No domain-relevant scholarly papers found for topic '{req.topic}' across OpenAlex, Semantic Scholar, and arXiv."
         )
@@ -77,6 +94,8 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
             f"Only {len(ranked_papers)} relevant papers met domain criteria out of {requested_count} requested "
             f"({rejected_cnt} off-topic candidates rejected rather than padding)."
         )
+    if degraded_sources:
+        selection_note += f" Unavailable/degraded provider(s): {', '.join(degraded_sources)}; continued with available sources."
 
     await emit(
         "agent_progress",

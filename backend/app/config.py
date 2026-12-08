@@ -90,6 +90,50 @@ class Settings:
         return int(os.getenv("EGRAV_MAX_PDF_PAPERS", "4"))
 
     @property
+    def llm_max_attempts(self) -> int:
+        return max(1, min(8, int(os.getenv("EGRAV_LLM_MAX_ATTEMPTS", "5"))))
+
+    @property
+    def llm_base_backoff_seconds(self) -> float:
+        return max(0.2, float(os.getenv("EGRAV_LLM_BASE_BACKOFF_SECONDS", "2.0")))
+
+    @property
+    def llm_max_backoff_seconds(self) -> float:
+        return max(1.0, float(os.getenv("EGRAV_LLM_MAX_BACKOFF_SECONDS", "20.0")))
+
+    @property
+    def llm_request_timeout_seconds(self) -> float:
+        return max(10.0, float(os.getenv("EGRAV_LLM_REQUEST_TIMEOUT_SECONDS", "120.0")))
+
+    @property
+    def enable_llm_fallback(self) -> bool:
+        return os.getenv("EGRAV_ENABLE_LLM_FALLBACK", "false").strip().lower() == "true"
+
+    @property
+    def llm_fallback_provider(self) -> str:
+        return os.getenv("EGRAV_LLM_FALLBACK_PROVIDER", "").strip().lower()
+
+    @property
+    def llm_fallback_model(self) -> str:
+        return os.getenv("EGRAV_LLM_FALLBACK_MODEL", "").strip()
+
+    @property
+    def llm_fallback_base_url(self) -> str:
+        return os.getenv("EGRAV_LLM_FALLBACK_BASE_URL", "").strip()
+
+    @property
+    def gemini_analysis_delay_seconds(self) -> float:
+        return max(0.0, float(os.getenv("EGRAV_GEMINI_ANALYSIS_DELAY_SECONDS", "0.45")))
+
+    @property
+    def analysis_concurrency(self) -> int:
+        return int(os.getenv("EGRAV_ANALYSIS_CONCURRENCY", "0"))
+
+    @property
+    def s2_min_interval_seconds(self) -> float:
+        return float(os.getenv("EGRAV_S2_MIN_INTERVAL_SECONDS", "0"))
+
+    @property
     def host(self) -> str:
         return os.getenv("HOST", "0.0.0.0")
 

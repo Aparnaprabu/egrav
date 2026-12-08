@@ -73,6 +73,49 @@ const NLI_STYLE: Record<string, { label: string; cls: string }> = {
   },
 };
 
+const PASSAGE_CAT_STYLE: Record<string, { label: string; cls: string }> = {
+  accepted_direct: {
+    label: "Accepted direct evidence",
+    cls: "bg-rose-100 text-rose-800 border-rose-200",
+  },
+  accepted_partial: {
+    label: "Accepted partial evidence",
+    cls: "bg-amber-100 text-amber-800 border-amber-200",
+  },
+  contextual: {
+    label: "Contextual evidence",
+    cls: "bg-slate-200 text-slate-700 border-slate-300",
+  },
+  rejected_irrelevant: {
+    label: "Rejected irrelevant evidence",
+    cls: "bg-zinc-200 text-zinc-600 border-zinc-300",
+  },
+};
+
+function resolvePassageCategory(
+  explicitCategory: string | undefined,
+  epRelation: string
+): "accepted_direct" | "accepted_partial" | "contextual" | "rejected_irrelevant" {
+  if (
+    explicitCategory === "accepted_direct" ||
+    explicitCategory === "accepted_partial" ||
+    explicitCategory === "contextual" ||
+    explicitCategory === "rejected_irrelevant"
+  ) {
+    return explicitCategory;
+  }
+  if (epRelation === "directly_addresses" || epRelation === "addresses_gap") {
+    return "accepted_direct";
+  }
+  if (epRelation === "partially_addresses") {
+    return "accepted_partial";
+  }
+  if (epRelation === "irrelevant") {
+    return "rejected_irrelevant";
+  }
+  return "contextual";
+}
+
 export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
   const [filter, setFilter] = useState<ValidationStatus | "ALL">("ALL");
   const [expandedId, setExpandedId] = useState<string>(
@@ -135,6 +178,25 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
         const isOpen = expandedId === gap.gap_id;
         const proposed = proposedMap.get(gap.gap_id);
 
+        const acceptedPassageCount =
+          gap.accepted_passage_ids !== undefined
+            ? gap.accepted_passage_ids.length
+            : gap.evidence_papers
+                .filter((ep) => ep.relation === "directly_addresses" || ep.relation === "partially_addresses")
+                .reduce((acc, ep) => acc + ep.matched_passages.length, 0);
+        const contextualPassageCount =
+          gap.contextual_passage_ids !== undefined
+            ? gap.contextual_passage_ids.length
+            : gap.evidence_papers
+                .filter((ep) => ep.relation === "contextual_only" || ep.relation === "contextual")
+                .reduce((acc, ep) => acc + ep.matched_passages.length, 0);
+        const rejectedPassageCount =
+          gap.rejected_passage_ids !== undefined
+            ? gap.rejected_passage_ids.length
+            : gap.evidence_papers
+                .filter((ep) => ep.relation === "irrelevant" || ep.domain_relevance === "irrelevant")
+                .reduce((acc, ep) => acc + ep.matched_passages.length, 0);
+
         return (
           <div
             key={gap.gap_id}
@@ -160,8 +222,12 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                   </span>
                   <span className="font-mono text-xs text-slate-500">
                     · {gap.adversarial_papers_checked} relevant counter-evidence papers
-                    {gap.excluded_leakage_papers ? ` (${gap.excluded_leakage_papers} initial-corpus excluded)` : ""}
-                    {gap.excluded_irrelevant_papers ? ` · ${gap.excluded_irrelevant_papers} off-domain excluded` : ""}
+                    {` · ${acceptedPassageCount} accepted passages`}
+                    {contextualPassageCount > 0 ? ` · ${contextualPassageCount} contextual` : ""}
+                    {gap.excluded_leakage_papers ? ` · ${gap.excluded_leakage_papers} initial-corpus excluded` : ""}
+                    {gap.excluded_irrelevant_papers || rejectedPassageCount
+                      ? ` · ${gap.excluded_irrelevant_papers || 0} off-domain papers (${rejectedPassageCount} rejected passages)`
+                      : ""}
                   </span>
                 </div>
                 <h3 className="text-base font-semibold text-slate-900">{gap.title}</h3>
@@ -204,6 +270,13 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                             {gap.evolution.components_addressed.join("; ")}
                           </p>
                         )}
+                        {gap.evolution.components_partially_addressed &&
+                          gap.evolution.components_partially_addressed.length > 0 && (
+                            <p className="mt-1 text-[11px] text-amber-900">
+                              <span className="font-semibold">Partially Addressed: </span>
+                              {gap.evolution.components_partially_addressed.join("; ")}
+                            </p>
+                          )}
                       </div>
                       <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 text-xs">
                         <span className="font-mono text-[10px] font-semibold uppercase text-indigo-800">
@@ -347,6 +420,24 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                       </p>
                     )}
 
+                    {gap.consistency_checks && gap.consistency_checks.length > 0 && (
+                      <div className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5 text-xs text-indigo-900">
+                        <span className="font-semibold">Component Consistency Check: </span>
+                        {gap.consistency_checks.join(" ")}
+                      </div>
+                    )}
+
+                    {gap.source_statuses &&
+                      Object.entries(gap.source_statuses).some(([, s]) => s !== "ok") && (
+                        <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
+                          <span className="font-semibold">Adversarial Source Status: </span>
+                          {Object.entries(gap.source_statuses)
+                            .map(([k, v]) => `${k}: ${v}`)
+                            .join(" · ")}{" "}
+                          (continued with available providers)
+                        </p>
+                      )}
+
                     <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 text-xs text-amber-900">
                       <div className="flex items-center gap-1.5 font-semibold">
                         <Info className="h-3.5 w-3.5" />
@@ -382,9 +473,22 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
 
                 {/* Retrieved Counter-Evidence / Supporting Papers */}
                 <div className="space-y-2.5">
-                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Literature Checked During Validation ({gap.evidence_papers.length})
-                  </h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                      Literature Checked During Validation ({gap.evidence_papers.length})
+                    </h4>
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                      <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-700">
+                        Accepted passages: {acceptedPassageCount}
+                      </span>
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
+                        Contextual passages: {contextualPassageCount}
+                      </span>
+                      <span className="rounded bg-zinc-100 px-2 py-0.5 text-zinc-600">
+                        Rejected irrelevant passages (audit only): {rejectedPassageCount}
+                      </span>
+                    </div>
+                  </div>
                   {gap.evidence_papers.length === 0 ? (
                     <p className="rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
                       No additional papers were retrieved for this gap.
@@ -481,16 +585,27 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                               <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2">
                                 {ep.matched_passages.slice(0, 2).map((mp) => {
                                   const nli = NLI_STYLE[mp.nli_label || "neutral"] || NLI_STYLE.neutral;
+                                  const catKey = resolvePassageCategory(mp.evidence_category, ep.relation);
+                                  const catStyle = PASSAGE_CAT_STYLE[catKey];
                                   return (
                                     <div
                                       key={mp.passage_id}
-                                      className="rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600"
+                                      className={`rounded-lg p-2 text-[11px] text-slate-600 ${
+                                        catKey === "rejected_irrelevant"
+                                          ? "border border-dashed border-zinc-300 bg-zinc-50"
+                                          : "bg-slate-50"
+                                      }`}
                                     >
                                       <div className="mb-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-slate-400">
                                         <span>
                                           {mp.passage_id} · {mp.section}
                                         </span>
-                                        <div className="flex items-center gap-1.5">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span
+                                            className={`rounded border px-1.5 py-0.5 font-sans text-[10px] font-semibold ${catStyle.cls}`}
+                                          >
+                                            {catStyle.label}
+                                          </span>
                                           <span className={`rounded px-1.5 py-0.5 font-sans text-[10px] font-semibold ${nli.cls}`}>
                                             {nli.label} ({(mp.entailment_score ?? mp.similarity_score).toFixed(2)})
                                           </span>

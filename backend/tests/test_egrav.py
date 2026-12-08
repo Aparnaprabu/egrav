@@ -823,11 +823,11 @@ async def test_gemini_503_exhausts_3_attempts_and_permanent_errors_do_not_retry(
     with pytest.raises(LLMProviderError) as err:
         await run_analysis_agent({"papers": [paper], "llm_client": client, "emit": noop_emit})
 
-    assert attempt_count == 3
-    assert len(sleep_calls) == 2
-    assert "after 3 attempts" in str(err.value)
+    assert attempt_count == 5
+    assert len(sleep_calls) == 4
+    assert "after 5 attempts" in str(err.value)
     assert "503" in str(err.value)
-    assert len(telemetry_events) == 3
+    assert len(telemetry_events) == 5
 
     # Permanent errors (401 auth, 404 bad model, 429 quota) must NOT retry
     for status_code, err_body in [
@@ -1330,7 +1330,8 @@ async def test_scholarly_get_with_backoff_handles_429_503_and_timeout(monkeypatc
     resp1, status1 = await scholarly._get_with_backoff("https://example.org/test", max_attempts=3)
     assert status1 == "ok"
     assert resp1 is not None and resp1.status_code == 200
-    assert sleep_delays == [pytest.approx(1.2), pytest.approx(2.4)]
+    assert len(sleep_delays) == 2
+    assert 1.2 <= sleep_delays[0] <= 1.8 and 2.4 <= sleep_delays[1] <= 3.0
 
     # Case 2: TimeoutException across all 3 attempts returns (None, "timeout")
     sleep_delays.clear()
@@ -1353,7 +1354,8 @@ async def test_scholarly_get_with_backoff_handles_429_503_and_timeout(monkeypatc
     resp2, status2 = await scholarly._get_with_backoff("https://example.org/test", max_attempts=3)
     assert resp2 is None
     assert status2 == "timeout"
-    assert sleep_delays == [pytest.approx(1.0), pytest.approx(2.0)]
+    assert len(sleep_delays) == 2
+    assert 1.0 <= sleep_delays[0] <= 1.6 and 2.0 <= sleep_delays[1] <= 2.6
 
     # Case 3: Persistent 429 across all 3 attempts returns (None, "http_429")
     sleep_delays.clear()
@@ -1375,4 +1377,1033 @@ async def test_scholarly_get_with_backoff_handles_429_503_and_timeout(monkeypatc
     resp3, status3 = await scholarly._get_with_backoff("https://example.org/test", max_attempts=3)
     assert resp3 is None
     assert status3 == "http_429"
-    assert sleep_delays == [pytest.approx(1.2), pytest.approx(2.4)]
+    assert len(sleep_delays) == 2
+    assert 1.2 <= sleep_delays[0] <= 1.8 and 2.4 <= sleep_delays[1] <= 3.0
+
+
+
+def test_retrieved_passages_vs_accepted_evidence_counts_and_report_labels():
+    from app.agents.reporter import _build_markdown_report
+    from app.schemas import DiscoveryStats, MatchedPassage, ComparativeAnalysis
+
+    direct_mp = MatchedPassage(
+        passage_id="V1_P1_S1",
+        section="Results",
+        quote="Direct evaluation of cross-domain crop adaptation.",
+        similarity_score=0.82,
+        nli_label="contradicts_novelty",
+        entailment_score=0.84,
+        evidence_category="accepted_direct",
+    )
+    partial_mp = MatchedPassage(
+        passage_id="V1_P2_S1",
+        section="Methods",
+        quote="Partial evaluation on mobile architectures.",
+        similarity_score=0.61,
+        nli_label="partially_entails",
+        entailment_score=0.63,
+        evidence_category="accepted_partial",
+    )
+    ctx_mp = MatchedPassage(
+        passage_id="V1_P3_S1",
+        section="Abstract",
+        quote="General overview of agricultural sensing platforms.",
+        similarity_score=0.42,
+        nli_label="neutral",
+        entailment_score=0.35,
+        evidence_category="contextual",
+    )
+    rej_mp = MatchedPassage(
+        passage_id="V1_P4_S1",
+        section="Abstract",
+        quote="Off-target facial recognition experiment.",
+        similarity_score=0.30,
+        nli_label="neutral",
+        entailment_score=0.20,
+        evidence_category="rejected_irrelevant",
+    )
+
+    vg = ValidatedGap(
+        gap_id="G1",
+        title="Cross-domain crop disease adaptation",
+        description="Domain shift gap.",
+        refined_gap_statement="Partially addressed by V1_P1 and V1_P2.",
+        status="Partially Addressed",
+        evidence_strength_level="Partial evidence",
+        confidence_score=0.72,
+        uncertainty_notes="Bounded to searched records.",
+        adversarial_papers_checked=3,
+        excluded_irrelevant_papers=1,
+        accepted_passage_ids=["V1_P1_S1", "V1_P2_S1"],
+        contextual_passage_ids=["V1_P3_S1"],
+        rejected_passage_ids=["V1_P4_S1"],
+        evidence_passage_ids=["P1_S1", "V1_P1_S1", "V1_P2_S1"],
+        evidence_papers=[
+            ValidationEvidencePaper(
+                paper_id="V1_P1",
+                title="Direct Crop Paper",
+                url="https://example.org/d",
+                source="openalex",
+                domain_relevance="direct_evidence",
+                relation="directly_addresses",
+                relevance_explanation="Direct solution.",
+                implementation_status="implemented_solution",
+                matched_passages=[direct_mp],
+            ),
+            ValidationEvidencePaper(
+                paper_id="V1_P2",
+                title="Partial Crop Paper",
+                url="https://example.org/p",
+                source="openalex",
+                domain_relevance="direct_evidence",
+                relation="partially_addresses",
+                relevance_explanation="Partial solution.",
+                implementation_status="implemented_solution",
+                matched_passages=[partial_mp],
+            ),
+            ValidationEvidencePaper(
+                paper_id="V1_P3",
+                title="Contextual Paper",
+                url="https://example.org/c",
+                source="arxiv",
+                domain_relevance="related_domain",
+                relation="contextual_only",
+                relevance_explanation="Background context.",
+                implementation_status="contextual",
+                matched_passages=[ctx_mp],
+            ),
+            ValidationEvidencePaper(
+                paper_id="V1_P4",
+                title="Irrelevant Paper",
+                url="https://example.org/r",
+                source="openalex",
+                domain_relevance="irrelevant",
+                relation="irrelevant",
+                relevance_explanation="Off-domain.",
+                implementation_status="contextual",
+                matched_passages=[rej_mp],
+            ),
+        ],
+        synthesis_reasoning="V1_P1 directly addresses and V1_P2 partially addresses the gap.",
+        recommended_next_step="Expand field trials.",
+    )
+    assert len(vg.accepted_passage_ids) == 2
+    assert "V1_P3_S1" not in vg.accepted_passage_ids
+    assert "V1_P4_S1" not in vg.accepted_passage_ids
+    assert "V1_P4_S1" in vg.rejected_passage_ids
+
+    md = _build_markdown_report(
+        {
+            "request": AnalysisRequest(topic="AI-Based Crop Disease Detection", max_papers=5),
+            "discovery_stats": DiscoveryStats(final_selected=1, sources_breakdown={"openalex": 1}, sources_status={"openalex": "ok"}),
+            "papers": [],
+            "extractions": [],
+            "comparative_analysis": ComparativeAnalysis(),
+            "proposed_gaps": [
+                ProposedGap(
+                    gap_id="G1",
+                    title="Cross-domain crop disease adaptation",
+                    description="Domain shift gap.",
+                    rationale="Initial finding.",
+                    evidence_paper_ids=["P1"],
+                    evidence_passage_ids=["P1_S1"],
+                )
+            ],
+            "validated_gaps": [vg],
+        },
+        executive_summary="Summary.",
+    )
+    assert "[Accepted direct evidence]" in md
+    assert "[Accepted partial evidence]" in md
+    assert "[Contextual evidence]" in md
+    assert "[Rejected irrelevant evidence]" in md
+    assert "Accepted Counter-Evidence Passages (2)" in md
+    assert "Rejected Irrelevant Passages (1 — audit only" in md
+
+
+@pytest.mark.asyncio
+async def test_g2_whole_leaf_vs_lesion_crop_queries_and_irrelevant_exclusion(monkeypatch):
+    from app.agents.gap_validator import run_gap_validator_agent
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestG2Granularity")
+    captured_queries: list[str] = []
+
+    async def fake_adv_discover(queries, **kwargs):
+        captured_queries.extend(queries)
+        # Only generic crop disease CNN papers returned (do NOT discuss whole leaf vs lesion cropping or protocols)
+        adv = [
+            PaperRecord(
+                paper_id="V2_P1",
+                title="ToLeD: Tomato Leaf Disease Detection using Convolution Neural Network",
+                url="https://example.org/toled",
+                abstract="We train a standard CNN classifier to recognize nine tomato leaf diseases from images.",
+                source="openalex",
+                sources_merged=["openalex"],
+            ),
+            PaperRecord(
+                paper_id="V2_P2",
+                title="Enhanced Maize Leaf Disease Classification Using CNN-ViT",
+                url="https://example.org/maize",
+                abstract="We propose a hybrid CNN-ViT network for classifying maize leaf diseases accurately.",
+                source="openalex",
+                sources_merged=["openalex"],
+            ),
+        ]
+        return adv, 2, 0, {"openalex": 2}, {"openalex": "ok"}, 0, 2
+
+    async def fake_verify_meta(papers):
+        return papers
+
+    async def fake_enrich(papers, fetch_pdfs=True, max_pdf_papers=2):
+        for p in papers:
+            p.passages = chunk_text_into_passages(p.paper_id, p.abstract, default_section="Abstract")
+        return papers
+
+    async def fake_complete(self, system_prompt, user_prompt, json_mode=False, max_tokens=4096):
+        if "components" in user_prompt and '"queries"' in user_prompt:
+            return (
+                '{"components": ['
+                '{"component_id": "C1", "statement": "Whole leaf versus lesion-cropped classification accuracy"}, '
+                '{"component_id": "C2", "statement": "Standardized image granularity evaluation protocols"}'
+                '], "queries": ["plant disease leaf image classification"]}'
+            )
+        # Even if LLM hallucinates 'Potentially Unexplored' and partial overlap, G2 guard + consistency fix must block it
+        return (
+            '{"status": "Potentially Unexplored", '
+            '"refined_gap_statement": "Potentially Unexplored regarding standardized protocols comparing whole leaf vs lesion-cropped inputs.", '
+            '"confidence_score": 0.85, '
+            '"uncertainty_notes": "Checked generic leaf papers.", '
+            '"synthesis_reasoning": "Only generic CNN papers retrieved.", '
+            '"recommended_next_step": "Run whole-leaf vs lesion-crop benchmark.", '
+            '"component_assessments": ['
+            '{"component_id": "C1", "component_statement": "Whole leaf versus lesion-cropped classification accuracy", "status": "partially_addressed", "supporting_paper_ids": ["V2_P1"], "supporting_passage_ids": [], "explanation": "CNN used leaf images."},'
+            '{"component_id": "C2", "component_statement": "Standardized image granularity evaluation protocols", "status": "insufficiently_investigated", "supporting_paper_ids": [], "supporting_passage_ids": [], "explanation": "No protocol."}'
+            '], '
+            '"paper_assessments": ['
+            '{"paper_id": "V2_P1", "domain_relevance": "direct_evidence", "implementation_status": "implemented_solution", "relation": "partially_addresses", "relevance_explanation": "Generic tomato CNN.", "overlap_score": 0.4},'
+            '{"paper_id": "V2_P2", "domain_relevance": "direct_evidence", "implementation_status": "implemented_solution", "relation": "partially_addresses", "relevance_explanation": "Generic maize CNN-ViT.", "overlap_score": 0.35}'
+            ']}'
+        )
+
+    import app.agents.gap_validator as val_mod
+
+    monkeypatch.setattr(val_mod, "discover_papers", fake_adv_discover)
+    monkeypatch.setattr(val_mod, "verify_paper_metadata", fake_verify_meta)
+    monkeypatch.setattr(val_mod, "enrich_paper_passages", fake_enrich)
+    monkeypatch.setattr(LLMClient, "complete", fake_complete)
+
+    async def noop_emit(ev, payload):
+        return None
+
+    res = await run_gap_validator_agent(
+        {
+            "request": AnalysisRequest(
+                topic="AI-Based Crop Disease Detection",
+                fetch_pdfs=False,
+                max_papers=5,
+                max_gaps=2,
+                llm_config=LLMConfig(provider="gemini", model="gemini-3.5-flash-lite"),
+            ),
+            "llm_client": LLMClient(LLMConfig(provider="gemini", model="gemini-3.5-flash-lite")),
+            "emit": noop_emit,
+            "papers": [
+                PaperRecord(
+                    paper_id="P5",
+                    title="Whole Leaf vs Lesion Crop Evaluation",
+                    url="https://example.org/p5",
+                    abstract="Models trained on entire leaf vs lesion-cropped images show distinct accuracy profiles.",
+                    source="openalex",
+                )
+            ],
+            "proposed_gaps": [
+                ProposedGap(
+                    gap_id="G2",
+                    title="Optimization of Image Granularity: Whole Leaf versus Lesion-Cropped Inputs",
+                    description="Lack of standardized evaluation protocols comparing whole leaf images versus lesion-cropped inputs.",
+                    rationale="P5 observes accuracy differences between entire leaf and lesion-cropped settings.",
+                    evidence_paper_ids=["P5"],
+                    evidence_passage_ids=["P5_S1"],
+                    initial_confidence=0.78,
+                )
+            ],
+            "agent_timings": {},
+        }
+    )
+    vg = res["validated_gaps"][0]
+    joined_q = " | ".join(captured_queries).lower()
+    assert "lesion" in joined_q and "segmentation" in joined_q and "granularity" in joined_q
+    assert vg.status == "Insufficient Evidence"
+    assert "potentially unexplored" not in vg.refined_gap_statement.lower()
+    assert vg.accepted_passage_ids == []
+    assert vg.adversarial_papers_checked == 0
+    assert all(ep.relation == "irrelevant" for ep in vg.evidence_papers)
+    assert all(mp.evidence_category == "rejected_irrelevant" for ep in vg.evidence_papers for mp in ep.matched_passages)
+
+
+@pytest.mark.asyncio
+async def test_g3_general_xai_vs_physiology_aligned_xai(monkeypatch):
+    from app.agents.gap_validator import classify_xai_evidence_level, run_gap_validator_agent
+
+    assert (
+        classify_xai_evidence_level("We apply Grad-CAM saliency maps to a ResNet50 leaf classifier.")
+        == "general_xai_only"
+    )
+    assert (
+        classify_xai_evidence_level("Our XAI module improves lesion localization with IoU=0.81 against lesion masks.")
+        == "lesion_localizing"
+    )
+    assert (
+        classify_xai_evidence_level("Attributions correlate with chlorosis, necrosis, and physiological symptoms.")
+        == "physiology_grounded"
+    )
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestG3XAI")
+
+    async def fake_adv_discover(queries, **kwargs):
+        adv = [
+            PaperRecord(
+                paper_id="V3_P1",
+                title="Grad-CAM Visualization for Rice Leaf Disease Classification",
+                url="https://example.org/gradcam",
+                abstract="We train MobileNet and apply Grad-CAM heatmaps on rice leaf disease images to visualize classifications.",
+                source="openalex",
+                sources_merged=["openalex"],
+            ),
+            PaperRecord(
+                paper_id="V3_P2",
+                title="Lesion Localization XAI Evaluated Against Plant Pathologist Annotations",
+                url="https://example.org/xai-lesion",
+                abstract="We introduce an explainable crop disease detector validated via lesion localization IoU and plant pathologist annotations.",
+                source="openalex",
+                sources_merged=["openalex"],
+            ),
+        ]
+        return adv, 2, 0, {"openalex": 2}, {"openalex": "ok"}, 0, 2
+
+    async def fake_verify_meta(papers):
+        return papers
+
+    async def fake_enrich(papers, fetch_pdfs=True, max_pdf_papers=2):
+        for p in papers:
+            p.passages = chunk_text_into_passages(p.paper_id, p.abstract, default_section="Abstract")
+        return papers
+
+    async def fake_complete(self, system_prompt, user_prompt, json_mode=False, max_tokens=4096):
+        import json as _json
+
+        if "components" in user_prompt and '"queries"' in user_prompt:
+            return (
+                '{"components": ['
+                '{"component_id": "C1", "statement": "Lesion-localizing explainable AI"}, '
+                '{"component_id": "C2", "statement": "Physiology-grounded biological symptom alignment"}'
+                '], "queries": ["explainable AI crop disease physiology"]}'
+            )
+        grad_pid = "V1_P1"
+        lesion_pid = "V1_P2"
+        if '"Grad-CAM Visualization"' in user_prompt and '"paper_id": "V1_P2"' in user_prompt:
+            ctx_chunk = user_prompt.split("Candidate Counter-Evidence Papers & Matched Passages:\n", 1)[1].split("\n\nReturn JSON:", 1)[0]
+            for entry in _json.loads(ctx_chunk):
+                if "Grad-CAM" in entry["title"]:
+                    grad_pid = entry["paper_id"]
+                else:
+                    lesion_pid = entry["paper_id"]
+        # LLM wrongly marks Grad-CAM-only paper as directly_addresses
+        return _json.dumps({
+            "status": "Already Addressed",
+            "refined_gap_statement": "Grad-CAM already solves physiological XAI.",
+            "confidence_score": 0.90,
+            "uncertainty_notes": "Checked abstracts.",
+            "synthesis_reasoning": f"{grad_pid} uses Grad-CAM.",
+            "recommended_next_step": "Done.",
+            "component_assessments": [
+                {
+                    "component_id": "C1",
+                    "component_statement": "Lesion-localizing explainable AI",
+                    "status": "partially_addressed",
+                    "supporting_paper_ids": [lesion_pid],
+                    "supporting_passage_ids": [f"{lesion_pid}_S1"],
+                    "explanation": f"{lesion_pid} validates lesion localization with expert annotations.",
+                },
+                {
+                    "component_id": "C2",
+                    "component_statement": "Physiology-grounded biological symptom alignment",
+                    "status": "insufficiently_investigated",
+                    "supporting_paper_ids": [],
+                    "supporting_passage_ids": [],
+                    "explanation": "No physiological grounding verified.",
+                },
+            ],
+            "paper_assessments": [
+                {"paper_id": grad_pid, "domain_relevance": "direct_evidence", "implementation_status": "implemented_solution", "relation": "directly_addresses", "relevance_explanation": "Uses Grad-CAM.", "overlap_score": 0.85},
+                {"paper_id": lesion_pid, "domain_relevance": "direct_evidence", "implementation_status": "implemented_solution", "relation": "directly_addresses", "relevance_explanation": "Lesion localization + pathologist annotations.", "overlap_score": 0.70},
+            ],
+        })
+
+    import app.agents.gap_validator as val_mod
+
+    monkeypatch.setattr(val_mod, "discover_papers", fake_adv_discover)
+    monkeypatch.setattr(val_mod, "verify_paper_metadata", fake_verify_meta)
+    monkeypatch.setattr(val_mod, "enrich_paper_passages", fake_enrich)
+    monkeypatch.setattr(LLMClient, "complete", fake_complete)
+
+    async def noop_emit(ev, payload):
+        return None
+
+    res = await run_gap_validator_agent(
+        {
+            "request": AnalysisRequest(
+                topic="AI-Based Crop Disease Detection",
+                fetch_pdfs=False,
+                max_papers=5,
+                max_gaps=2,
+                llm_config=LLMConfig(provider="gemini", model="gemini-3.5-flash-lite"),
+            ),
+            "llm_client": LLMClient(LLMConfig(provider="gemini", model="gemini-3.5-flash-lite")),
+            "emit": noop_emit,
+            "papers": [],
+            "proposed_gaps": [
+                ProposedGap(
+                    gap_id="G3",
+                    title="Integration of Physiology-Aligned Explainable AI (XAI) in Plant Pathology",
+                    description="Lack of XAI methods grounded in biological plant symptoms rather than generic Grad-CAM.",
+                    rationale="Reviews highlight Grad-CAM limits.",
+                    evidence_paper_ids=[],
+                )
+            ],
+            "agent_timings": {},
+        }
+    )
+    vg = res["validated_gaps"][0]
+    gradcam_ep = [e for e in vg.evidence_papers if "Grad-CAM" in e.title][0]
+    lesion_ep = [e for e in vg.evidence_papers if "Lesion Localization" in e.title][0]
+    # Grad-CAM alone is downgraded to contextual_only (cannot be direct or partial counter-evidence!)
+    assert gradcam_ep.relation == "contextual_only"
+    # Lesion-localization + expert annotation (without physiological trait grounding) is capped at partially_addresses
+    assert lesion_ep.relation == "partially_addresses"
+    assert vg.status == "Partially Addressed"
+
+
+def test_component_level_and_final_status_consistency():
+    from app.agents.gap_validator import reconcile_gap_consistency
+    from app.schemas import GapComponentAssessment, MatchedPassage
+
+    accepted_paper = ValidationEvidencePaper(
+        paper_id="V1_P1",
+        title="Field Adaptation Crop Model",
+        url="https://example.org/v1",
+        source="openalex",
+        domain_relevance="direct_evidence",
+        relation="partially_addresses",
+        relevance_explanation="Covers C1.",
+        implementation_status="implemented_solution",
+        matched_passages=[
+            MatchedPassage(
+                passage_id="V1_P1_S1",
+                section="Results",
+                quote="Field adaptation test.",
+                similarity_score=0.75,
+                nli_label="partially_entails",
+                entailment_score=0.72,
+                evidence_category="accepted_partial",
+            )
+        ],
+    )
+    comps = [
+        GapComponentAssessment(
+            component_id="C1",
+            component_statement="Component one",
+            status="addressed",
+            supporting_paper_ids=["V1_P1"],
+            supporting_passage_ids=["V1_P1_S1"],
+            explanation="Addressed by V1_P1.",
+        ),
+        GapComponentAssessment(
+            component_id="C2",
+            component_statement="Component two",
+            status="addressed",
+            # Only supported by an unaccepted/contextual ID -> must downgrade to insufficiently_investigated!
+            supporting_paper_ids=["V1_P9_CTX"],
+            supporting_passage_ids=[],
+            explanation="Claimed addressed by contextual paper.",
+        ),
+        GapComponentAssessment(
+            component_id="C3",
+            component_statement="Component three",
+            status="insufficiently_investigated",
+            supporting_paper_ids=["V1_P1"],
+            supporting_passage_ids=[],
+            explanation="Not actually solved.",
+        ),
+    ]
+    status, refined, synth, cleaned, checks = reconcile_gap_consistency(
+        gap_description="Multi-component gap",
+        raw_status="Already Addressed",
+        refined_statement="Component two and three remain Potentially Unexplored.",
+        synthesis_reasoning="C1 is addressed and C3 is partially addressed.",
+        comp_assessments=comps,
+        accepted_ev_papers=[accepted_paper],
+        relevant_ev_papers=[accepted_paper],
+        direct_addr_cnt=0,
+        partial_addr_cnt=1,
+    )
+    assert status == "Partially Addressed"
+    assert "potentially unexplored" not in refined.lower()
+    assert cleaned[1].status == "insufficiently_investigated"
+    assert cleaned[2].supporting_paper_ids == []
+    assert any("Component C2 downgraded" in c for c in checks)
+    assert any("insufficiently investigated component C3" in c for c in checks)
+    assert "Component-level status check" in synth
+
+
+@pytest.mark.asyncio
+async def test_g4_uav_contextual_irrigation_phenotyping_exclusion(monkeypatch):
+    from app.agents.gap_validator import run_gap_validator_agent
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestG4UAV")
+
+    async def fake_adv_discover(queries, **kwargs):
+        adv = [
+            PaperRecord(
+                paper_id="V4_P1",
+                title="UAV-Based Remote Sensing Platforms for Crop Phenotyping",
+                url="https://example.org/pheno",
+                abstract="Review of UAV-RSPs and sensors for high throughput crop phenotyping and yield estimation.",
+                source="openalex",
+                sources_merged=["openalex"],
+            ),
+            PaperRecord(
+                paper_id="V4_P2",
+                title="Remote Sensing for Crop Water Status and Precision Irrigation Management",
+                url="https://example.org/irrig",
+                abstract="Overview of UAV indices for soil and crop water status and precision irrigation scheduling.",
+                source="openalex",
+                sources_merged=["openalex"],
+            ),
+            PaperRecord(
+                paper_id="V4_P3",
+                title="Adaptive Vegetation Index Thresholding for UAV Multispectral Crop Disease Severity",
+                url="https://example.org/uav-dis",
+                abstract="We propose data-driven adaptive threshold selection on UAV multispectral NDVI imagery to estimate wheat disease severity.",
+                source="openalex",
+                sources_merged=["openalex"],
+            ),
+        ]
+        return adv, 3, 0, {"openalex": 3}, {"openalex": "ok"}, 0, 3
+
+    async def fake_verify_meta(papers):
+        return papers
+
+    async def fake_enrich(papers, fetch_pdfs=True, max_pdf_papers=2):
+        for p in papers:
+            p.passages = chunk_text_into_passages(p.paper_id, p.abstract, default_section="Abstract")
+        return papers
+
+    async def fake_complete(self, system_prompt, user_prompt, json_mode=False, max_tokens=4096):
+        import json as _json
+
+        if "components" in user_prompt and '"queries"' in user_prompt:
+            return (
+                '{"components": ['
+                '{"component_id": "C1", "statement": "Adaptive threshold selection for UAV multispectral disease estimation"}'
+                '], "queries": ["UAV multispectral vegetation index disease thresholding"]}'
+            )
+        ctx_chunk = user_prompt.split("Candidate Counter-Evidence Papers & Matched Passages:\n", 1)[1].split("\n\nReturn JSON:", 1)[0]
+        pids = {}
+        for entry in _json.loads(ctx_chunk):
+            if "Phenotyping" in entry["title"]:
+                pids["pheno"] = entry["paper_id"]
+            elif "Irrigation" in entry["title"]:
+                pids["irrig"] = entry["paper_id"]
+            else:
+                pids["disease"] = entry["paper_id"]
+        # LLM erroneously treats phenotyping & irrigation reviews as directly/partially addressing disease thresholding
+        return _json.dumps({
+            "status": "Already Addressed",
+            "refined_gap_statement": "Already addressed.",
+            "confidence_score": 0.9,
+            "uncertainty_notes": "Checked UAV studies.",
+            "synthesis_reasoning": "UAV studies found.",
+            "recommended_next_step": "Validate across crops.",
+            "component_assessments": [
+                {
+                    "component_id": "C1",
+                    "component_statement": "Adaptive threshold selection for UAV multispectral disease estimation",
+                    "status": "partially_addressed",
+                    "supporting_paper_ids": [pids["disease"]],
+                    "supporting_passage_ids": [f"{pids['disease']}_S1"],
+                    "explanation": "Implemented adaptive thresholding for wheat disease.",
+                }
+            ],
+            "paper_assessments": [
+                {"paper_id": pids["pheno"], "domain_relevance": "related_domain", "implementation_status": "implemented_solution", "relation": "partially_addresses", "relevance_explanation": "Phenotyping UAV.", "overlap_score": 0.5},
+                {"paper_id": pids["irrig"], "domain_relevance": "related_domain", "implementation_status": "implemented_solution", "relation": "directly_addresses", "relevance_explanation": "Water status UAV.", "overlap_score": 0.6},
+                {"paper_id": pids["disease"], "domain_relevance": "direct_evidence", "implementation_status": "implemented_solution", "relation": "partially_addresses", "relevance_explanation": "Disease severity adaptive thresholding.", "overlap_score": 0.8},
+            ],
+        })
+
+    import app.agents.gap_validator as val_mod
+
+    monkeypatch.setattr(val_mod, "discover_papers", fake_adv_discover)
+    monkeypatch.setattr(val_mod, "verify_paper_metadata", fake_verify_meta)
+    monkeypatch.setattr(val_mod, "enrich_paper_passages", fake_enrich)
+    monkeypatch.setattr(LLMClient, "complete", fake_complete)
+
+    async def noop_emit(ev, payload):
+        return None
+
+    res = await run_gap_validator_agent(
+        {
+            "request": AnalysisRequest(
+                topic="AI-Based Crop Disease Detection",
+                fetch_pdfs=False,
+                max_papers=5,
+                max_gaps=2,
+                llm_config=LLMConfig(provider="gemini", model="gemini-3.5-flash-lite"),
+            ),
+            "llm_client": LLMClient(LLMConfig(provider="gemini", model="gemini-3.5-flash-lite")),
+            "emit": noop_emit,
+            "papers": [],
+            "proposed_gaps": [
+                ProposedGap(
+                    gap_id="G4",
+                    title="Automated Adaptive Vegetation Index Thresholding in UAV Multispectral Crop Disease Estimation",
+                    description="Manual thresholding in UAV multispectral crop disease estimation lacks adaptive automation.",
+                    rationale="Survey P2 notes manual thresholds.",
+                    evidence_paper_ids=[],
+                )
+            ],
+            "agent_timings": {},
+        }
+    )
+    vg = res["validated_gaps"][0]
+    pheno_ep = [e for e in vg.evidence_papers if "Phenotyping" in e.title][0]
+    irrig_ep = [e for e in vg.evidence_papers if "Irrigation" in e.title][0]
+    disease_ep = [e for e in vg.evidence_papers if "Disease Severity" in e.title][0]
+
+    # Adjacent phenotyping and irrigation studies stay visible but MUST be contextual_only, never direct/partial!
+    assert pheno_ep.relation == "contextual_only"
+    assert irrig_ep.relation == "contextual_only"
+    assert disease_ep.relation == "partially_addresses"
+    assert f"{disease_ep.paper_id}_S1" in vg.accepted_passage_ids
+    assert not any(pid.startswith((f"{pheno_ep.paper_id}_", f"{irrig_ep.paper_id}_")) for pid in vg.accepted_passage_ids)
+
+
+@pytest.mark.asyncio
+async def test_semantic_scholar_rate_limit_cooldown_and_graceful_continuation(monkeypatch):
+    import asyncio
+    import httpx
+    from app.retrieval import scholarly
+
+    scholarly.reset_s2_rate_limiter()
+    monkeypatch.delenv("SEMANTIC_SCHOLAR_API_KEY", raising=False)
+
+    async def fast_sleep(delay: float):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+
+    s2_http_calls = 0
+
+    class MockMultiSourceClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            nonlocal s2_http_calls
+            if "api.semanticscholar.org" in url:
+                s2_http_calls += 1
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": "2"},
+                    request=httpx.Request("GET", url),
+                )
+            if "api.openalex.org" in url:
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {
+                                "id": "https://openalex.org/W1",
+                                "doi": "https://doi.org/10.1000/oa1",
+                                "title": "Crop Disease Detection with Field Adaptation",
+                                "publication_year": 2024,
+                                "cited_by_count": 12,
+                                "authorships": [{"author": {"display_name": "Ada Lovelace"}}],
+                                "primary_location": {},
+                                "open_access": {},
+                                "abstract_inverted_index": {"Crop": [0], "disease": [1], "detection": [2], "study": [3]},
+                            }
+                        ]
+                    },
+                    request=httpx.Request("GET", url),
+                )
+            if "export.arxiv.org" in url:
+                xml_body = (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<feed xmlns="http://www.w3.org/2005/Atom">'
+                    "<entry>"
+                    "<id>http://arxiv.org/abs/2401.00001v1</id>"
+                    "<published>2024-01-01T00:00:00Z</published>"
+                    "<title>Vision Transformers for Plant Pathology</title>"
+                    "<summary>Evaluation of crop disease models in outdoor conditions.</summary>"
+                    "<author><name>Alan Turing</name></author>"
+                    "</entry>"
+                    "</feed>"
+                )
+                return httpx.Response(200, text=xml_body, request=httpx.Request("GET", url))
+            return httpx.Response(404, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "AsyncClient", MockMultiSourceClient)
+
+    papers, total_raw, dupes, counts, statuses, rejected, eligible = await scholarly.discover_papers(
+        queries=["crop disease detection", "plant pathology vision", "crop leaf segmentation"],
+        max_results=5,
+        return_status=True,
+    )
+    # Query 1 tries S2 up to 3 attempts; remaining 2 queries hit the cooldown short-circuit without hammering S2!
+    assert s2_http_calls == 3
+    assert statuses["semantic_scholar"] == "http_429"
+    assert statuses["openalex"] == "ok"
+    assert statuses["arxiv"] == "ok"
+    assert counts["semantic_scholar"] == 0
+    assert counts["openalex"] >= 1
+    assert counts["arxiv"] >= 1
+    assert len(papers) == 2
+    assert all(p.source in {"openalex", "arxiv"} for p in papers)
+    scholarly.reset_s2_rate_limiter()
+
+
+
+@pytest.mark.asyncio
+async def test_llm_retry_temporary_429_timeout_network_and_retry_after_header(monkeypatch):
+    import asyncio
+    import httpx
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestTransientSecretKey999")
+    sleeps: list[float] = []
+    events: list[tuple[str, dict]] = []
+
+    async def fake_sleep(delay: float):
+        sleeps.append(delay)
+
+    async def on_event(ev: str, payload: dict):
+        events.append((ev, payload))
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+    # Simulate: 429 (with Retry-After: 7) -> 502 -> TimeoutException -> ConnectError -> 200 OK
+    call_idx = 0
+
+    async def fake_post(self, url, headers=None, json=None, **kwargs):
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "7"},
+                json={"error": {"status": "RESOURCE_EXHAUSTED", "message": "Rate limit exceeded per minute"}},
+                request=httpx.Request("POST", url),
+            )
+        if call_idx == 2:
+            return httpx.Response(
+                502,
+                json={"error": {"status": "BAD_GATEWAY", "message": "Temporary gateway error"}},
+                request=httpx.Request("POST", url),
+            )
+        if call_idx == 3:
+            raise httpx.TimeoutException("read timeout with key AIzaTestTransientSecretKey999")
+        if call_idx == 4:
+            raise httpx.ConnectError("connection reset", request=httpx.Request("POST", url))
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": '{"recovered": true}'}]}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    client = LLMClient(
+        LLMConfig(provider="gemini", model="gemini-3.5-flash-lite"),
+        on_event=on_event,
+    )
+    out = await client.complete_json("system", "user")
+    assert out == {"recovered": True}
+    assert call_idx == 5
+    # First delay honors Retry-After >= 7s
+    assert sleeps[0] >= 7.0
+    assert len(sleeps) == 4
+    retry_events = [e for e in events if e[0] == "retry_triggered"]
+    assert len(retry_events) == 4
+    assert all("AIzaTestTransientSecretKey999" not in str(e[1]) for e in retry_events)
+
+
+@pytest.mark.asyncio
+async def test_llm_controlled_fallback_activation_isolation_and_failure(monkeypatch):
+    import asyncio
+    import httpx
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaPrimaryKeySecret")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-FallbackKeySecret12345")
+
+    async def fast_sleep(delay: float):
+        return None
+
+    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+
+    # 1. With fallback_enabled=False (default), explicit Gemini NEVER silently falls back to OpenAI
+    seen_urls: list[str] = []
+
+    async def fake_post_always_503(self, url, headers=None, json=None, **kwargs):
+        seen_urls.append(url)
+        return httpx.Response(
+            503,
+            json={"error": {"status": "UNAVAILABLE", "message": "Model overloaded"}},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post_always_503)
+
+    no_fb_client = LLMClient(
+        LLMConfig(provider="gemini", model="gemini-3.5-flash-lite", fallback_enabled=False)
+    )
+    with pytest.raises(LLMProviderError):
+        await no_fb_client.complete_json("sys", "usr")
+    assert all("generativelanguage.googleapis.com" in u for u in seen_urls)
+
+    # 2. With fallback_enabled=True and valid OpenAI key, fallback triggers after Gemini 503 retries
+    seen_urls.clear()
+    captured_payloads: list[dict] = []
+    fb_events: list[tuple[str, dict]] = []
+
+    async def on_event(ev: str, payload: dict):
+        fb_events.append((ev, payload))
+
+    async def fake_post_fallback_succeeds(self, url, headers=None, json=None, **kwargs):
+        seen_urls.append(url)
+        captured_payloads.append(json or {})
+        if "generativelanguage.googleapis.com" in url:
+            return httpx.Response(
+                503,
+                json={"error": {"status": "UNAVAILABLE", "message": "Overloaded"}},
+                request=httpx.Request("POST", url),
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"via_fallback": true}'}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post_fallback_succeeds)
+    fb_client = LLMClient(
+        LLMConfig(
+            provider="gemini",
+            model="gemini-3.5-flash-lite",
+            temperature=0.3,
+            fallback_enabled=True,
+            fallback_provider="openai",
+            fallback_model="gpt-4o-mini",
+        ),
+        on_event=on_event,
+    )
+    res = await fb_client.complete_json("sys prompt", "usr prompt", max_tokens=1500)
+    assert res == {"via_fallback": True}
+    assert fb_client.last_used_provider == "openai"
+    assert fb_client.last_used_model == "gpt-4o-mini"
+    assert fb_client.last_fallback_used is True
+    assert fb_client.fallback_activations == 1
+    assert "openai/gpt-4o-mini" in fb_client.providers_used
+    assert any(ev == "provider_fallback" for ev, _ in fb_events)
+    openai_payload = captured_payloads[-1]
+    assert openai_payload["temperature"] == 0.3
+    assert openai_payload["response_format"] == {"type": "json_object"}
+    assert "sys prompt" in openai_payload["messages"][0]["content"]
+
+    # 3. Invalid API key on primary (401) must NEVER fall back silently
+    seen_urls.clear()
+
+    async def fake_post_401(self, url, headers=None, json=None, **kwargs):
+        seen_urls.append(url)
+        return httpx.Response(401, json={"error": {"message": "Invalid key"}}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post_401)
+    with pytest.raises(LLMAuthenticationError):
+        await fb_client.complete_json("sys", "usr")
+    assert len(seen_urls) == 1
+
+    # 4. When BOTH primary and fallback fail, explicit combined error is raised (no silent empty output)
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post_always_503)
+    with pytest.raises(LLMProviderError) as both_err:
+        await fb_client.complete_json("sys", "usr")
+    assert "Primary gemini/gemini-3.5-flash-lite failed" in str(both_err.value)
+    assert "fallback openai/gpt-4o-mini also failed" in str(both_err.value)
+
+
+@pytest.mark.asyncio
+async def test_analysis_malformed_json_and_partial_paper_failure_preservation(monkeypatch):
+    from app.agents.analysis import run_analysis_agent
+    from app.retrieval.pdf_parser import chunk_text_into_passages
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestPartialAnalysis")
+    monkeypatch.setenv("EGRAV_GEMINI_ANALYSIS_DELAY_SECONDS", "0")
+
+    events: list[tuple[str, dict]] = []
+    call_counts: dict[str, int] = {}
+
+    async def emit(ev: str, payload: dict):
+        events.append((ev, payload))
+
+    async def fake_complete(self, system_prompt, user_prompt, json_mode=False, max_tokens=4096):
+        if "Analyze paper P1:" in user_prompt:
+            self.last_used_provider = "gemini"
+            self.last_used_model = "gemini-3.5-flash-lite"
+            self.last_fallback_used = False
+            return (
+                '{"paper_type": "empirical_study", "problem_addressed": "Field adaptation", '
+                '"research_objectives": ["Evaluate domain shift"], "methodologies": ["CNN"], '
+                '"models_and_algorithms": ["MobileNetV3"], "datasets_used": ["FieldCrop"], '
+                '"evaluation_metrics": ["Accuracy"], "own_experimental_results": ["We achieved 91% accuracy"], '
+                '"quoted_literature_results": [], "limitations": [], "future_directions": [], "key_findings": []}'
+            )
+        if "Analyze paper P2:" in user_prompt:
+            raise LLMProviderError("Gemini API failed after 5 attempts (503): UNAVAILABLE", fallback_eligible=True, status_code=503)
+        if "Analyze paper P3:" in user_prompt:
+            call_counts["P3"] = call_counts.get("P3", 0) + 1
+            if call_counts["P3"] == 1:
+                return "Here is a non-JSON explanation that cannot be parsed as JSON"
+            self.last_used_provider = "gemini"
+            self.last_used_model = "gemini-3.5-flash-lite"
+            self.last_fallback_used = False
+            return (
+                '{"paper_type": "survey_or_review", "problem_addressed": "XAI gaps", '
+                '"research_objectives": ["Survey XAI"], "methodologies": ["Literature review"], '
+                '"models_and_algorithms": ["Grad-CAM"], "datasets_used": ["PlantVillage"], '
+                '"evaluation_metrics": ["F1"], "own_experimental_results": [], '
+                '"quoted_literature_results": ["Prior studies show 95% accuracy"], "limitations": [], "future_directions": [], "key_findings": []}'
+            )
+        return "{}"
+
+    monkeypatch.setattr(LLMClient, "complete", fake_complete)
+
+    papers = [
+        PaperRecord(
+            paper_id=f"P{i}",
+            title=f"Crop Paper {i}",
+            url=f"https://example.org/p{i}",
+            abstract=f"Abstract text for paper {i}.",
+            source="openalex",
+            passages=chunk_text_into_passages(f"P{i}", f"Abstract text for paper {i}."),
+        )
+        for i in (1, 2, 3)
+    ]
+
+    res = await run_analysis_agent(
+        {
+            "run_id": "partial01",
+            "papers": papers,
+            "llm_client": LLMClient(LLMConfig(provider="gemini", model="gemini-3.5-flash-lite")),
+            "emit": emit,
+            "agent_timings": {},
+        }
+    )
+    # P1 & P3 succeed (P3 recovered from 1 malformed JSON retry); P2 preserved cleanly in failed_papers
+    assert [e.paper_id for e in res["extractions"]] == ["P1", "P3"]
+    assert call_counts["P3"] == 2
+    assert len(res["failed_papers"]) == 1
+    fp = res["failed_papers"][0]
+    assert fp.paper_id == "P2"
+    assert fp.error_type == "LLMProviderError"
+    assert "503" in fp.reason
+    assert fp.passage_ids == ["P2_S1"]
+    ev_names = [ev for ev, _ in events]
+    assert "paper_analysis_started" in ev_names
+    assert "paper_analysis_completed" in ev_names
+    assert "paper_analysis_failed" in ev_names
+
+
+@pytest.mark.asyncio
+async def test_partial_pipeline_marks_report_partial_and_records_warnings(monkeypatch):
+    from app.retrieval.pdf_parser import chunk_text_into_passages
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestPartialPipeline")
+    monkeypatch.setenv("EGRAV_GEMINI_ANALYSIS_DELAY_SECONDS", "0")
+
+    async def fake_discover(queries, **kwargs):
+        papers = [
+            PaperRecord(
+                paper_id=f"P{i}",
+                title=f"Crop Disease Study {i}",
+                url=f"https://example.org/p{i}",
+                abstract=f"We evaluate crop disease detection model {i} on field images.",
+                source="openalex",
+                sources_merged=["openalex"],
+                passages=chunk_text_into_passages(f"P{i}", f"We evaluate crop disease detection model {i} on field images."),
+            )
+            for i in (1, 2, 3)
+        ]
+        if kwargs.get("return_status"):
+            return papers, 3, 0, {"openalex": 3, "semantic_scholar": 0, "arxiv": 0}, {"openalex": "ok", "semantic_scholar": "http_429", "arxiv": "ok"}, 0, 3
+        return papers, 3, 0, {"openalex": 3}
+
+    async def fake_verify_meta(papers):
+        return papers
+
+    async def fake_enrich(papers, fetch_pdfs=True, max_pdf_papers=5):
+        return papers
+
+    async def fake_complete(self, system_prompt, user_prompt, json_mode=False, max_tokens=4096):
+        if '"queries"' in user_prompt:
+            return '{"queries": ["crop disease detection"]}'
+        if "Analyze paper P2:" in user_prompt:
+            raise LLMProviderError("Gemini API failed after 5 attempts (503): UNAVAILABLE", fallback_eligible=True, status_code=503)
+        if "Analyze paper" in user_prompt:
+            return (
+                '{"paper_type": "empirical_study", "problem_addressed": "Field crop disease detection", '
+                '"research_objectives": ["Classify diseases"], "methodologies": ["CNN"], '
+                '"models_and_algorithms": ["ResNet18"], "datasets_used": ["FieldLeaves"], '
+                '"evaluation_metrics": ["F1"], "own_experimental_results": ["Achieved 88% F1"], '
+                '"quoted_literature_results": [], "limitations": [], "future_directions": [], "key_findings": []}'
+            )
+        if "comparison_matrix" in user_prompt:
+            return (
+                '{"common_methodologies": ["CNNs (P1, P3)"], "approach_differences": ["Variants"], '
+                '"shared_limitations": [], "underexplored_areas": ["Outdoor lighting"], '
+                '"conflicting_or_complementary_findings": [], "dataset_and_setting_differences": ["Field settings"], '
+                '"evidence_citations": ["P1_S1", "P3_S1"], "suggested_future_directions": ["More crops"], '
+                '"comparison_matrix": [{"dimension": "Datasets", "synthesis": "FieldLeaves", "paper_notes": {"P1": "FieldLeaves", "P3": "FieldLeaves"}}]}'
+            )
+        if "proposed_gaps" in user_prompt:
+            return '{"proposed_gaps": [], "insufficient_evidence_reason": "Partial corpus."}'
+        return "Summary of completed papers."
+
+    import app.agents.discovery as disc_mod
+
+    monkeypatch.setattr(disc_mod, "discover_papers", fake_discover)
+    monkeypatch.setattr(disc_mod, "verify_paper_metadata", fake_verify_meta)
+    monkeypatch.setattr(disc_mod, "enrich_paper_passages", fake_enrich)
+    monkeypatch.setattr(LLMClient, "complete", fake_complete)
+
+    async def noop_emit(ev, payload):
+        return None
+
+    report = await run_egrav_pipeline(
+        "partialpipe01",
+        AnalysisRequest(
+            topic="AI-Based Crop Disease Detection",
+            max_papers=3,
+            include_ablation=False,
+            llm_config=LLMConfig(provider="gemini", model="gemini-3.5-flash-lite"),
+        ),
+        noop_emit,
+    )
+    assert report.status == "partial"
+    assert [e.paper_id for e in report.extractions] == ["P1", "P3"]
+    assert [fp.paper_id for fp in report.failed_papers] == ["P2"]
+    assert "PARTIAL ANALYSIS WARNING" in report.markdown_report
+    assert "Incomplete / Failed Paper Analyses" in report.markdown_report
+    assert "P2_S1" in report.markdown_report

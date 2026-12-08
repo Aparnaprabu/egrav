@@ -50,6 +50,14 @@ export const OverviewTab: React.FC<{
         </div>
 
         <p className="mt-4 text-sm leading-relaxed text-slate-700">{report.executive_summary}</p>
+        {report.failed_papers && report.failed_papers.length > 0 && (
+          <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            <span className="font-semibold">
+              Partial Analysis Warning ({report.extractions.length} of {report.papers.length} papers analyzed):{" "}
+            </span>
+            {report.failed_papers.map((fp) => `${fp.paper_id} (${fp.error_type})`).join(", ")} failed extraction after retries and were not fabricated.
+          </div>
+        )}
         {stats.selection_note && (
           <p className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
             <span className="font-semibold text-slate-700">Selection note: </span>
@@ -61,13 +69,18 @@ export const OverviewTab: React.FC<{
             <span className="font-semibold text-slate-500">Scholarly Sources Queried:</span>
             {Object.entries(stats.sources_breakdown).map(([src, count]) => {
               const st = stats.sources_status?.[src];
+              const isDegraded = Boolean(st && st !== "ok");
               return (
                 <span
                   key={src}
-                  className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700"
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[11px] ${
+                    isDegraded
+                      ? "border-amber-300 bg-amber-50 text-amber-800"
+                      : "border-slate-200 bg-slate-50 text-slate-700"
+                  }`}
                 >
                   {src}: {count}
-                  {st ? ` (${st})` : ""}
+                  {st ? (st === "http_429" ? " (http_429 — rate limited)" : ` (${st})`) : ""}
                 </span>
               );
             })}

@@ -214,6 +214,63 @@ export const ConfigDrawer: React.FC<Props> = ({
               className="w-full accent-blue-700"
             />
           </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+            <label className="flex cursor-pointer items-center justify-between gap-2 font-semibold text-slate-800">
+              <span>Controlled Fallback on Transient Failures</span>
+              <input
+                type="checkbox"
+                checked={Boolean(llmConfig.fallback_enabled)}
+                onChange={(e) =>
+                  onChangeLlmConfig({
+                    ...llmConfig,
+                    fallback_enabled: e.target.checked,
+                    fallback_provider:
+                      llmConfig.fallback_provider ||
+                      (llmConfig.provider === "gemini" ? "openai" : "gemini"),
+                    fallback_model:
+                      llmConfig.fallback_model ||
+                      PROVIDER_DEFAULTS[llmConfig.provider === "gemini" ? "openai" : "gemini"],
+                  })
+                }
+                className="h-4 w-4 accent-blue-700"
+              />
+            </label>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Disabled by default. When enabled, transient 429/503/timeout failures after retries fall back only if the target provider key is configured on the backend.
+            </p>
+            {llmConfig.fallback_enabled && (
+              <div className="mt-2.5 space-y-2">
+                <select
+                  value={llmConfig.fallback_provider || "openai"}
+                  onChange={(e) => {
+                    const fp = e.target.value as LLMProviderType;
+                    onChangeLlmConfig({
+                      ...llmConfig,
+                      fallback_provider: fp,
+                      fallback_model: PROVIDER_DEFAULTS[fp],
+                    });
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                >
+                  <option value="openai">OpenAI API</option>
+                  <option value="gemini">Google Gemini API</option>
+                  <option value="anthropic">Anthropic Claude API</option>
+                  <option value="openai_compatible">OpenAI-Compatible</option>
+                  <option value="ollama">Local Ollama</option>
+                </select>
+                <input
+                  type="text"
+                  value={llmConfig.fallback_model || ""}
+                  onChange={(e) =>
+                    onChangeLlmConfig({ ...llmConfig, fallback_model: e.target.value })
+                  }
+                  placeholder="Fallback Model ID"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="border-t border-slate-200 px-6 py-4">

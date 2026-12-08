@@ -18,6 +18,10 @@ class LLMConfig(BaseModel):
     model: str = "gpt-4o-mini"
     base_url: Optional[str] = None
     temperature: float = 0.2
+    fallback_enabled: bool = False
+    fallback_provider: Optional[LLMProviderType] = None
+    fallback_model: Optional[str] = None
+    fallback_base_url: Optional[str] = None
 
 
 class AnalysisRequest(BaseModel):
@@ -91,6 +95,19 @@ class PaperExtraction(BaseModel):
     limitations: List[EvidenceClaim] = Field(default_factory=list)
     future_directions: List[EvidenceClaim] = Field(default_factory=list)
     key_findings: List[EvidenceClaim] = Field(default_factory=list)
+    llm_provider_used: Optional[str] = None
+    llm_model_used: Optional[str] = None
+    fallback_used: bool = False
+
+
+class FailedPaperAnalysis(BaseModel):
+    paper_id: str
+    title: str
+    error_type: str
+    reason: str
+    provider: str = ""
+    model: str = ""
+    passage_ids: List[str] = Field(default_factory=list)
 
 
 class ComparativeMatrixRow(BaseModel):
@@ -141,6 +158,12 @@ class MatchedPassage(BaseModel):
         "contradicts_novelty", "partially_entails", "supports_novelty", "neutral"
     ] = "neutral"
     entailment_score: float = 0.0
+    evidence_category: Literal[
+        "accepted_direct",
+        "accepted_partial",
+        "contextual",
+        "rejected_irrelevant",
+    ] = "contextual"
 
 
 class ValidationEvidencePaper(BaseModel):
@@ -190,6 +213,7 @@ class GapEvolution(BaseModel):
     counter_evidence_summary: str = ""
     evidence_classifications: Dict[str, int] = Field(default_factory=dict)
     components_addressed: List[str] = Field(default_factory=list)
+    components_partially_addressed: List[str] = Field(default_factory=list)
     components_insufficiently_investigated: List[str] = Field(default_factory=list)
     final_validation_status: ValidationStatus
     refined_gap_statement: str
@@ -221,6 +245,11 @@ class ValidatedGap(BaseModel):
     evolution: Optional[GapEvolution] = None
     evidence_papers: List[ValidationEvidencePaper] = Field(default_factory=list)
     evidence_passage_ids: List[str] = Field(default_factory=list)
+    accepted_passage_ids: List[str] = Field(default_factory=list)
+    contextual_passage_ids: List[str] = Field(default_factory=list)
+    rejected_passage_ids: List[str] = Field(default_factory=list)
+    consistency_checks: List[str] = Field(default_factory=list)
+    source_statuses: Dict[str, str] = Field(default_factory=dict)
     synthesis_reasoning: str
     recommended_next_step: str
 
@@ -262,13 +291,16 @@ class EGRAVReport(BaseModel):
     domain_filter: Optional[str] = None
     year_from: Optional[int] = None
     created_at: str
-    status: Literal["running", "completed", "failed"] = "completed"
+    status: Literal["running", "completed", "partial", "failed"] = "completed"
     llm_provider: str
     llm_model: str
+    providers_used: List[str] = Field(default_factory=list)
+    llm_fallback_activations: int = 0
     embedding_mode: str = "tfidf_faiss"
     discovery_stats: DiscoveryStats = Field(default_factory=DiscoveryStats)
     papers: List[PaperRecord] = Field(default_factory=list)
     extractions: List[PaperExtraction] = Field(default_factory=list)
+    failed_papers: List[FailedPaperAnalysis] = Field(default_factory=list)
     comparative_analysis: ComparativeAnalysis = Field(default_factory=ComparativeAnalysis)
     proposed_gaps: List[ProposedGap] = Field(default_factory=list)
     gap_generation_note: str = ""

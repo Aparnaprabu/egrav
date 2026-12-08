@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import time
-from typing import List, Set
+from typing import Any, List, Set
 
 from app.agents.state import EGRAVState
-from app.llm.client import LLMConfigurationError, LLMProviderError
-from app.schemas import EvidenceClaim, PaperExtraction, PaperRecord
+from app.config import settings
+from app.llm.client import (
+    LLMAuthenticationError,
+    LLMConfigurationError,
+    LLMProviderError,
+    llm_log_context,
+    mask_sensitive_text,
+)
+from app.schemas import EvidenceClaim, FailedPaperAnalysis, PaperExtraction, PaperRecord
 
+logger = logging.getLogger("egrav.analysis")
 NOT_REPORTED = "Not reported in available text"
 
 
@@ -217,39 +227,61 @@ Return JSON with this exact schema:
 
     data = None
     last_exc: Exception | None = None
-    async with sem:
-        if idx > 0 and pace_delay > 0:
-            await asyncio.sleep(pace_delay)
-        await emit(
-            "agent_progress",
-            {
-                "agent": "analysis",
-                "message": f"Analyzing paper {paper.paper_id} ({idx + 1}/{total}, {paper.access_type})...",
-            },
-        )
-        for attempt in range(2):
-            try:
-                resp = await llm.complete_json(system_prompt, user_prompt, max_tokens=2000)
-                if isinstance(resp, dict):
-                    data = resp
-                    break
-                last_exc = ValueError("LLM returned non-object JSON for paper extraction.")
-            except (LLMConfigurationError, LLMProviderError):
-                raise
-            except Exception as exc:
-                last_exc = exc
-                if attempt == 0:
-                    await emit(
-                        "agent_progress",
-                        {
-                            "agent": "analysis",
-                            "message": f"Malformed JSON for {paper.paper_id}; retrying extraction...",
-                        },
-                    )
+    t_paper = time.perf_counter()
+    with llm_log_context(
+        run_id=state.get("run_id", ""),
+        agent="analysis",
+        paper_id=paper.paper_id,
+    ):
+        async with sem:
+            if idx > 0 and pace_delay > 0:
+                await asyncio.sleep(pace_delay)
+            await emit(
+                "paper_analysis_started",
+                {
+                    "agent": "analysis",
+                    "run_id": state.get("run_id"),
+                    "paper_id": paper.paper_id,
+                    "index": idx + 1,
+                    "total": total,
+                    "provider": llm.provider,
+                    "model": llm.model,
+                    "message": f"Analyzing paper {paper.paper_id} ({idx + 1}/{total}, {paper.access_type})...",
+                },
+            )
+            # LLMClient.complete_json handles transient HTTP/timeout/network retries & controlled fallback.
+            # Retry once here ONLY for malformed/non-object JSON output, never for provider/auth failures.
+            for attempt in range(2):
+                try:
+                    resp = await llm.complete_json(system_prompt, user_prompt, max_tokens=2000)
+                    if isinstance(resp, dict):
+                        data = resp
+                        break
+                    last_exc = ValueError("LLM returned non-object JSON for paper extraction.")
+                except (LLMConfigurationError, LLMAuthenticationError, LLMProviderError):
+                    raise
+                except (ValueError, json.JSONDecodeError) as exc:
+                    last_exc = exc
+                    if attempt == 0:
+                        logger.warning(
+                            "Malformed JSON for paper=%s provider=%s model=%s (%s); retrying JSON format.",
+                            paper.paper_id,
+                            llm.last_used_provider,
+                            llm.last_used_model,
+                            str(exc)[:120],
+                        )
+                        await emit(
+                            "agent_progress",
+                            {
+                                "agent": "analysis",
+                                "paper_id": paper.paper_id,
+                                "message": f"Malformed JSON for {paper.paper_id}; requesting reformatted JSON...",
+                            },
+                        )
 
     if data is None:
-        raise LLMProviderError(
-            f"Paper {paper.paper_id} analysis failed after retries: {last_exc}"
+        raise ValueError(
+            f"Paper {paper.paper_id} returned malformed JSON after retries: {last_exc}"
         )
 
     limitations = _parse_claims(data.get("limitations"), valid_ids, default_pid)
@@ -291,6 +323,27 @@ Return JSON with this exact schema:
     else:
         combined_results = [NOT_REPORTED]
 
+    used_provider = llm.last_used_provider
+    used_model = llm.last_used_model
+    used_fallback = llm.last_fallback_used
+    dur_s = round(time.perf_counter() - t_paper, 2)
+    await emit(
+        "paper_analysis_completed",
+        {
+            "agent": "analysis",
+            "run_id": state.get("run_id"),
+            "paper_id": paper.paper_id,
+            "provider": used_provider,
+            "model": used_model,
+            "fallback_used": used_fallback,
+            "duration_s": dur_s,
+            "message": (
+                f"Completed {paper.paper_id} via {used_provider}/{used_model}"
+                f"{' (fallback)' if used_fallback else ''} in {dur_s}s."
+            ),
+        },
+    )
+
     return PaperExtraction(
         paper_id=paper.paper_id,
         title=paper.title,
@@ -311,6 +364,9 @@ Return JSON with this exact schema:
         limitations=limitations,
         future_directions=future_dirs,
         key_findings=key_findings,
+        llm_provider_used=used_provider,
+        llm_model_used=used_model,
+        fallback_used=used_fallback,
     )
 
 
@@ -318,39 +374,117 @@ async def run_analysis_agent(state: EGRAVState) -> EGRAVState:
     t0 = time.perf_counter()
     emit = state["emit"]
     papers = state["papers"]
+    run_id = state.get("run_id", "")
 
     await emit(
         "agent_started",
         {
             "agent": "analysis",
+            "run_id": run_id,
             "label": "Agent 2: Individual Paper Analysis",
             "message": f"Extracting structured problem, objectives, methods, models, datasets, metrics, results & limitations from {len(papers)} papers...",
         },
     )
 
     llm = state["llm_client"]
-    # Pace Gemini requests sequentially with a short delay to avoid 503/429 burst overload
-    concurrency = 1 if llm.provider == "gemini" else 2
-    pace_delay = 0.45 if llm.provider == "gemini" else 0.15
-    sem = asyncio.Semaphore(concurrency)
-    extractions = await asyncio.gather(
-        *[
-            _analyze_single_paper(p, idx, len(papers), state, sem, pace_delay)
-            for idx, p in enumerate(papers)
-        ]
+    # Keep Gemini concurrency=1 by default while making pacing & concurrency configurable.
+    if settings.analysis_concurrency > 0:
+        concurrency = settings.analysis_concurrency
+    else:
+        concurrency = 1 if llm.provider == "gemini" else 2
+    pace_delay = (
+        settings.gemini_analysis_delay_seconds if llm.provider == "gemini" else 0.15
     )
+    sem = asyncio.Semaphore(concurrency)
+
+    async def _run_guarded(p: PaperRecord, idx: int) -> Any:
+        try:
+            return await _analyze_single_paper(p, idx, len(papers), state, sem, pace_delay)
+        except (LLMConfigurationError, LLMAuthenticationError):
+            raise
+        except Exception as exc:
+            return exc
+
+    raw_outcomes = await asyncio.gather(
+        *[_run_guarded(p, idx) for idx, p in enumerate(papers)]
+    )
+
+    extractions: List[PaperExtraction] = []
+    failed_papers: List[FailedPaperAnalysis] = []
+    last_provider_error: Exception | None = None
+
+    for paper, outcome in zip(papers, raw_outcomes):
+        if isinstance(outcome, PaperExtraction):
+            extractions.append(outcome)
+        else:
+            last_provider_error = outcome
+            safe_reason = mask_sensitive_text(str(outcome), [llm.api_key])
+            err_type = type(outcome).__name__
+            logger.error(
+                "Paper analysis failed | run_id=%s agent=analysis paper_id=%s provider=%s model=%s error_type=%s reason=%s",
+                run_id,
+                paper.paper_id,
+                llm.provider,
+                llm.model,
+                err_type,
+                safe_reason[:240],
+            )
+            failed_papers.append(
+                FailedPaperAnalysis(
+                    paper_id=paper.paper_id,
+                    title=paper.title,
+                    error_type=err_type,
+                    reason=safe_reason[:400],
+                    provider=llm.provider,
+                    model=llm.model,
+                    passage_ids=[psg.passage_id for psg in paper.passages],
+                )
+            )
+            await emit(
+                "paper_analysis_failed",
+                {
+                    "agent": "analysis",
+                    "run_id": run_id,
+                    "paper_id": paper.paper_id,
+                    "error_type": err_type,
+                    "reason": safe_reason[:240],
+                    "message": f"Paper {paper.paper_id} failed analysis ({err_type}): {safe_reason[:180]}",
+                },
+            )
+
+    if not extractions:
+        # Zero papers succeeded -> do not continue or return fabricated outputs.
+        if isinstance(last_provider_error, LLMProviderError):
+            raise last_provider_error
+        raise LLMProviderError(
+            f"All {len(papers)} paper analyses failed: {last_provider_error}"
+        )
 
     elapsed = round(time.perf_counter() - t0, 2)
     timings = dict(state.get("agent_timings", {}))
     timings["analysis"] = elapsed
 
+    status_msg = (
+        f"Completed evidence-linked extraction for {len(extractions)}/{len(papers)} papers "
+        f"({len(failed_papers)} failed: {', '.join(fp.paper_id for fp in failed_papers)})."
+        if failed_papers
+        else f"Completed evidence-linked structured extraction for {len(extractions)} papers."
+    )
     await emit(
         "agent_completed",
         {
             "agent": "analysis",
+            "run_id": run_id,
             "duration_s": elapsed,
-            "message": f"Completed evidence-linked structured extraction for {len(extractions)} papers.",
+            "partial": bool(failed_papers),
+            "completed_papers": len(extractions),
+            "failed_paper_ids": [fp.paper_id for fp in failed_papers],
+            "message": status_msg,
         },
     )
 
-    return {"extractions": list(extractions), "agent_timings": timings}
+    return {
+        "extractions": extractions,
+        "failed_papers": failed_papers,
+        "agent_timings": timings,
+    }

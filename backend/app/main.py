@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, AsyncGenerator, Dict
+from typing import Any, AsyncGenerator, Dict, Set
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,8 +17,26 @@ from app.agents.graph import run_egrav_pipeline
 from app.config import PROJECT_ROOT, settings
 from app.db import delete_run, get_report, init_db, list_runs, save_report
 from app.evaluation.metrics import compute_validation_metrics
-from app.llm.client import LLMAuthenticationError, LLMConfigurationError, LLMProviderError
+from app.llm.client import (
+    LLMAuthenticationError,
+    LLMConfigurationError,
+    LLMProviderError,
+    mask_sensitive_text,
+)
 from app.schemas import AnalysisRequest, EvaluationMetricsRequest
+
+logger = logging.getLogger("egrav.api")
+_ACTIVE_STREAM_TASKS: Set[asyncio.Task[Any]] = set()
+
+
+def _safe_error_text(exc: Exception) -> str:
+    secrets = [
+        settings.gemini_api_key,
+        settings.openai_api_key,
+        settings.anthropic_api_key,
+        settings.openai_compatible_api_key,
+    ]
+    return mask_sensitive_text(str(exc), [s for s in secrets if s])
 
 
 @asynccontextmanager
@@ -83,26 +102,54 @@ async def analyze_stream(request: AnalysisRequest):
     async def worker() -> None:
         try:
             await emit("run_started", {"run_id": run_id, "topic": request.topic})
+            logger.info("Run started | run_id=%s topic=%s", run_id, request.topic[:80])
             report = await run_egrav_pipeline(run_id=run_id, request=request, emit=emit)
             save_report(report)
-            await emit("run_completed", {"run_id": run_id, "report": report.model_dump()})
+            logger.info(
+                "Run finished | run_id=%s status=%s completed_papers=%s failed_papers=%s",
+                run_id,
+                report.status,
+                len(report.extractions),
+                len(report.failed_papers),
+            )
+            await emit("run_completed", {"run_id": run_id, "status": report.status, "report": report.model_dump()})
+        except asyncio.CancelledError:
+            logger.info("Run cancelled (stream disconnected) | run_id=%s", run_id)
+            raise
+        except LLMAuthenticationError as exc:
+            safe_err = _safe_error_text(exc)
+            logger.error("Run auth error | run_id=%s err=%s", run_id, safe_err)
+            await emit("run_error", {"run_id": run_id, "error": safe_err, "code": "LLM_AUTH_ERROR"})
         except LLMConfigurationError as exc:
-            await emit("run_error", {"run_id": run_id, "error": str(exc), "code": "LLM_NOT_CONFIGURED"})
+            safe_err = _safe_error_text(exc)
+            logger.error("Run config error | run_id=%s err=%s", run_id, safe_err)
+            await emit("run_error", {"run_id": run_id, "error": safe_err, "code": "LLM_NOT_CONFIGURED"})
         except LLMProviderError as exc:
-            await emit("run_error", {"run_id": run_id, "error": str(exc), "code": "LLM_PROVIDER_ERROR"})
+            safe_err = _safe_error_text(exc)
+            logger.error("Run provider error | run_id=%s err=%s", run_id, safe_err)
+            await emit("run_error", {"run_id": run_id, "error": safe_err, "code": "LLM_PROVIDER_ERROR"})
         except Exception as exc:
-            await emit("run_error", {"run_id": run_id, "error": str(exc), "code": "PIPELINE_ERROR"})
+            safe_err = _safe_error_text(exc)
+            logger.exception("Run unexpected error | run_id=%s", run_id)
+            await emit("run_error", {"run_id": run_id, "error": safe_err, "code": "PIPELINE_ERROR"})
         finally:
             await queue.put(None)
 
-    asyncio.create_task(worker())
+    worker_task = asyncio.create_task(worker())
+    _ACTIVE_STREAM_TASKS.add(worker_task)
+    worker_task.add_done_callback(_ACTIVE_STREAM_TASKS.discard)
 
     async def event_generator() -> AsyncGenerator[Dict[str, str], None]:
-        while True:
-            item = await queue.get()
-            if item is None:
-                break
-            yield {"event": item["event"], "data": json.dumps(item["data"])}
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield {"event": item["event"], "data": json.dumps(item["data"])}
+        finally:
+            if not worker_task.done():
+                worker_task.cancel()
+                await asyncio.gather(worker_task, return_exceptions=True)
 
     return EventSourceResponse(
         event_generator(),

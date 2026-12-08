@@ -5,7 +5,7 @@ import time
 from typing import Any, Dict, List
 
 from app.agents.state import EGRAVState
-from app.llm.client import LLMConfigurationError, LLMProviderError
+from app.llm.client import LLMConfigurationError, LLMProviderError, llm_log_context
 from app.schemas import (
     ComparativeAnalysis,
     ComparativeMatrixRow,
@@ -49,6 +49,7 @@ async def run_comparative_agent(state: EGRAVState) -> EGRAVState:
     emit = state["emit"]
     llm = state["llm_client"]
     extractions = state["extractions"]
+    failed_papers = state.get("failed_papers") or []
     topic = state["request"].topic
 
     await emit(
@@ -60,7 +61,46 @@ async def run_comparative_agent(state: EGRAVState) -> EGRAVState:
         },
     )
 
+    if len(extractions) == 1 and failed_papers:
+        only_ex = extractions[0]
+        failed_list = ", ".join(f"{fp.paper_id} ({fp.error_type})" for fp in failed_papers)
+        partial_note = (
+            f"Comparative analysis is limited because only {only_ex.paper_id} succeeded extraction; "
+            f"failed paper(s): {failed_list}."
+        )
+        comparative = ComparativeAnalysis(
+            common_methodologies=[],
+            approach_differences=[partial_note],
+            underexplored_areas=[partial_note],
+            evidence_citations=[f"{only_ex.paper_id}: partial corpus coverage only ({len(failed_papers)} paper(s) failed)."],
+            comparison_matrix=[
+                ComparativeMatrixRow(
+                    dimension="Partial Analysis Coverage",
+                    synthesis=partial_note,
+                    paper_notes={only_ex.paper_id: only_ex.problem_addressed[:140]},
+                )
+            ],
+        )
+        elapsed = round(time.perf_counter() - t0, 2)
+        timings = dict(state.get("agent_timings", {}))
+        timings["comparative"] = elapsed
+        await emit(
+            "agent_completed",
+            {
+                "agent": "comparative",
+                "duration_s": elapsed,
+                "message": f"Comparative matrix restricted due to partial failures ({len(extractions)} completed, {len(failed_papers)} failed).",
+            },
+        )
+        return {"comparative_analysis": comparative, "agent_timings": timings}
+
     paper_id_list = [e.paper_id for e in extractions]
+    failed_context = (
+        f"\nNOTE: {len(failed_papers)} selected paper(s) failed extraction and MUST NOT be fabricated or referenced as analyzed: "
+        + ", ".join(f"{fp.paper_id} ({fp.reason[:100]})" for fp in failed_papers)
+        if failed_papers
+        else ""
+    )
     system_prompt = (
         "You are a senior scientific meta-analysis agent. Compare ALL provided paper extractions "
         "using genuine research characteristics (objectives, methodologies, models, datasets, experimental settings, "
@@ -70,7 +110,7 @@ async def run_comparative_agent(state: EGRAVState) -> EGRAVState:
         "Never claim a topic is globally unexplored merely because it is absent from these selected papers."
     )
     user_prompt = f"""Topic: {topic}
-Papers to compare ({len(extractions)} total): {", ".join(paper_id_list)}
+Papers to compare ({len(extractions)} completed): {", ".join(paper_id_list)}{failed_context}
 
 Structured Paper Extractions:
 {_summarize_extractions(extractions)}
@@ -109,17 +149,18 @@ Include an entry in paper_notes for EVERY paper_id ({", ".join(paper_id_list)}).
 
     data: Dict[str, Any] = {}
     last_exc: Exception | None = None
-    for attempt in range(2):
-        try:
-            raw = await llm.complete_json(system_prompt, user_prompt, max_tokens=3200)
-            if isinstance(raw, dict) and raw.get("comparison_matrix"):
-                data = raw
-                break
-            last_exc = ValueError("Comparative response missing comparison_matrix.")
-        except (LLMConfigurationError, LLMProviderError):
-            raise
-        except Exception as exc:
-            last_exc = exc
+    with llm_log_context(run_id=state.get("run_id", ""), agent="comparative"):
+        for attempt in range(2):
+            try:
+                raw = await llm.complete_json(system_prompt, user_prompt, max_tokens=3200)
+                if isinstance(raw, dict) and raw.get("comparison_matrix"):
+                    data = raw
+                    break
+                last_exc = ValueError("Comparative response missing comparison_matrix.")
+            except (LLMConfigurationError, LLMProviderError):
+                raise
+            except Exception as exc:
+                last_exc = exc
 
     if not data:
         raise LLMProviderError(f"Comparative analysis failed after retries: {last_exc}")

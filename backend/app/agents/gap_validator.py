@@ -94,6 +94,357 @@ def _split_gap_components_fallback(gap: ProposedGap) -> List[Dict[str, str]]:
     return [{"component_id": "C1", "statement": raw}]
 
 
+def detect_gap_profiles(gap_text: str) -> set[str]:
+    """Identify specialized validation criteria implied by the gap statement."""
+    t = gap_text.lower()
+    profiles: set[str] = set()
+    if (
+        ("leaf" in t or "granularity" in t)
+        and any(k in t for k in ("lesion-crop", "lesion crop", "lesion-cropped", "entire leaf", "whole leaf", "granularity", "cropping"))
+    ):
+        profiles.add("image_granularity")
+    if (
+        any(k in t for k in ("xai", "explainable", "interpretability", "grad-cam", "saliency"))
+        and any(k in t for k in ("physiolog", "patholog", "symptom", "biological"))
+    ):
+        profiles.add("physiology_xai")
+    if (
+        any(k in t for k in ("uav", "drone", "remote sensing", "multispectral", "vegetation index", "vegetation indices"))
+        and any(k in t for k in ("threshold", "disease", "severity"))
+    ):
+        profiles.add("uav_thresholding")
+    return profiles
+
+
+def build_targeted_validation_queries(
+    topic: str,
+    gap: ProposedGap,
+    llm_queries: List[str],
+    profiles: set[str],
+) -> List[str]:
+    """Combine domain-anchored LLM queries with targeted specialized queries."""
+    queries: List[str] = [f"{topic} {gap.title}"]
+    queries.extend(llm_queries)
+    if "image_granularity" in profiles:
+        queries.extend([
+            "plant disease classification whole leaf versus lesion cropped accuracy",
+            "leaf image segmentation lesion localization plant disease classification",
+            "image cropping input granularity plant disease dataset evaluation protocol",
+        ])
+    if "physiology_xai" in profiles:
+        queries.extend([
+            "explainable AI plant disease lesion localization Grad-CAM segmentation",
+            "explainable AI crop disease expert plant pathologist annotation",
+            "physiology-aligned explainable AI crop disease biological symptoms",
+        ])
+    if "uav_thresholding" in profiles:
+        queries.extend([
+            "UAV multispectral imagery plant disease detection automated threshold",
+            "adaptive threshold selection vegetation index crop disease severity estimation",
+            "data-driven threshold optimization UAV multispectral disease monitoring",
+        ])
+
+    seen_q: set[str] = set()
+    unique_queries: List[str] = []
+    for q in queries:
+        ql = q.lower().strip()
+        if ql and ql not in seen_q:
+            seen_q.add(ql)
+            unique_queries.append(q.strip())
+    return unique_queries
+
+
+def classify_xai_evidence_level(text: str) -> str:
+    """Classify an XAI paper across 4 evidence tiers: general -> localization -> expert -> physiological."""
+    t = text.lower()
+    if any(
+        k in t
+        for k in (
+            "physiological",
+            "physiology-aligned",
+            "physiology-based",
+            "chlorosis",
+            "necrosis",
+            "pustule",
+            "botanical symptom",
+            "biological symptom",
+            "pathological symptom",
+            "biophysical",
+        )
+    ):
+        return "physiology_grounded"
+    if any(
+        k in t
+        for k in (
+            "plant pathologist",
+            "pathologist",
+            "expert annotation",
+            "agronomist",
+            "ground-truth lesion",
+            "domain expert validation",
+        )
+    ):
+        return "expert_validated"
+    if any(
+        k in t
+        for k in (
+            "lesion localization",
+            "localize lesion",
+            "diseased region",
+            "infected region",
+            "affected region",
+            "pointing game",
+            "lesion mask",
+            "segmentation mask",
+            "iou",
+            "dice",
+        )
+    ):
+        return "lesion_localizing"
+    if any(
+        k in t
+        for k in (
+            "grad-cam",
+            "gradcam",
+            "saliency",
+            "shap",
+            "lime",
+            "heatmap",
+            "class activation",
+            "explainable",
+            "xai",
+            "interpretability",
+        )
+    ):
+        return "general_xai_only"
+    return "none"
+
+
+def _is_off_target_for_granularity(text: str) -> bool:
+    t = text.lower()
+    granularity_cues = (
+        "lesion",
+        "cropped",
+        "cropping",
+        "crop region",
+        "roi",
+        "region of interest",
+        "segment",
+        "granularity",
+        "whole leaf",
+        "entire leaf",
+        "full leaf",
+        "background removal",
+        "bounding box",
+        "evaluation protocol",
+        "standardized protocol",
+    )
+    return not any(c in t for c in granularity_cues)
+
+
+def _is_adjacent_agri_without_disease_focus(title: str, abstract: str) -> bool:
+    """Detect UAV/remote sensing studies focused on irrigation, water, yield, or phenotyping rather than disease."""
+    title_l = title.lower()
+    abs_l = abstract.lower()
+    full_l = f"{title_l}. {abs_l}"
+    adjacent_cues = (
+        "irrigation",
+        "water status",
+        "evapotranspiration",
+        "water stress",
+        "soil moisture",
+        "yield prediction",
+        "yield forecasting",
+        "yield estimation",
+        "crop phenotyping",
+        "high-throughput phenotyping",
+        "high throughput phenotyping",
+        "phenomics",
+        "nutrient status",
+        "nitrogen",
+    )
+    disease_cues = (
+        "disease",
+        "pathogen",
+        "blight",
+        "rust",
+        "mildew",
+        "scab",
+        "wilt",
+        "leaf spot",
+        "infection",
+    )
+    has_adj_title = any(c in title_l for c in adjacent_cues)
+    has_adj_body = any(c in full_l for c in adjacent_cues)
+    has_disease_title = any(c in title_l for c in disease_cues)
+    disease_hits = sum(full_l.count(c) for c in disease_cues)
+    # Title explicitly targets adjacent task without disease focus
+    if has_adj_title and not has_disease_title:
+        return True
+    # Body targets irrigation/yield/phenotyping with zero or single incidental mention of disease
+    if has_adj_body and not has_disease_title and disease_hits <= 1:
+        return True
+    return False
+
+
+def _relation_to_evidence_category(relation: EvidenceRelation) -> Literal[
+    "accepted_direct", "accepted_partial", "contextual", "rejected_irrelevant"
+]:
+    if relation == "directly_addresses":
+        return "accepted_direct"
+    if relation == "partially_addresses":
+        return "accepted_partial"
+    if relation == "irrelevant":
+        return "rejected_irrelevant"
+    return "contextual"
+
+
+def reconcile_gap_consistency(
+    gap_description: str,
+    raw_status: ValidationStatus,
+    refined_statement: str,
+    synthesis_reasoning: str,
+    comp_assessments: List[GapComponentAssessment],
+    accepted_ev_papers: List[ValidationEvidencePaper],
+    relevant_ev_papers: List[ValidationEvidencePaper],
+    direct_addr_cnt: int,
+    partial_addr_cnt: int,
+) -> Tuple[ValidationStatus, str, str, List[GapComponentAssessment], List[str]]:
+    """Enforce component-to-synthesis consistency and detect contradictory status/statement wording."""
+    checks: List[str] = []
+    accepted_pids = {ep.paper_id for ep in accepted_ev_papers}
+    accepted_psg_ids = {
+        mp.passage_id for ep in accepted_ev_papers for mp in ep.matched_passages
+    }
+
+    cleaned_comps: List[GapComponentAssessment] = []
+    for ca in comp_assessments:
+        valid_pids = [pid for pid in ca.supporting_paper_ids if pid in accepted_pids]
+        valid_psgs = [pid for pid in ca.supporting_passage_ids if pid in accepted_psg_ids]
+        st = ca.status
+        expl = ca.explanation.strip()
+
+        if st in {"addressed", "partially_addressed"} and not valid_pids:
+            checks.append(
+                f"Component {ca.component_id} downgraded from '{st}' to 'insufficiently_investigated' because no accepted direct/partial counter-evidence paper supports it."
+            )
+            st = "insufficiently_investigated"
+            valid_psgs = []
+            if ca.supporting_paper_ids:
+                expl = (
+                    f"{expl} (Inspected {', '.join(ca.supporting_paper_ids)} did not qualify as accepted direct/partial counter-evidence for this component.)"
+                ).strip()
+        elif st == "insufficiently_investigated" and ca.supporting_paper_ids:
+            checks.append(
+                f"Component {ca.component_id} marked 'insufficiently_investigated' had supporting_paper_ids ({', '.join(ca.supporting_paper_ids)}); moved references to explanation to avoid conflating contextual inspection with solved evidence."
+            )
+            if ", ".join(ca.supporting_paper_ids[:1]) not in expl:
+                expl = (
+                    f"{expl} (Related papers inspected: {', '.join(ca.supporting_paper_ids)}; none resolved this component.)"
+                ).strip()
+            valid_pids = []
+            valid_psgs = []
+
+        cleaned_comps.append(
+            GapComponentAssessment(
+                component_id=ca.component_id,
+                component_statement=ca.component_statement,
+                status=st,
+                supporting_paper_ids=valid_pids,
+                supporting_passage_ids=valid_psgs,
+                explanation=expl,
+            )
+        )
+
+    comp_addr = [c for c in cleaned_comps if c.status == "addressed"]
+    comp_part = [c for c in cleaned_comps if c.status == "partially_addressed"]
+    comp_open = [c for c in cleaned_comps if c.status == "insufficiently_investigated"]
+
+    status = raw_status
+    if len(relevant_ev_papers) == 0:
+        status = "Insufficient Evidence"
+    elif direct_addr_cnt >= 1 and len(comp_open) == 0 and len(comp_part) == 0:
+        status = "Already Addressed"
+    elif direct_addr_cnt >= 1 or partial_addr_cnt >= 1:
+        status = "Partially Addressed"
+    elif len(relevant_ev_papers) >= 2 and any(
+        ep.domain_relevance == "direct_evidence" for ep in relevant_ev_papers
+    ):
+        status = "Potentially Unexplored" if raw_status == "Potentially Unexplored" else "Insufficient Evidence"
+    else:
+        status = "Insufficient Evidence"
+
+    if status != raw_status:
+        checks.append(
+            f"Final status reconciled from '{raw_status}' to '{status}' based on passage-backed evidence ({direct_addr_cnt} direct, {partial_addr_cnt} partial) and component states ({len(comp_addr)} addressed, {len(comp_part)} partially addressed, {len(comp_open)} insufficiently investigated)."
+        )
+
+    # Reconcile refined_gap_statement against final status & components
+    refined = refined_statement.strip()
+    if status == "Insufficient Evidence":
+        if not refined or "potentially unexplored" in refined.lower() or "already addressed" in refined.lower():
+            if refined:
+                checks.append(
+                    "Resolved refined statement contradiction: replaced 'Potentially Unexplored'/'Already Addressed' framing with 'Insufficient Evidence'."
+                )
+            refined = (
+                f"Insufficient domain-relevant counter-evidence was retrieved within searched literature to validate '{gap_description}'."
+            )
+    elif status == "Partially Addressed":
+        if refined and "potentially unexplored" in refined.lower():
+            refined = re.sub(
+                r"potentially\s+unexplored",
+                "insufficiently investigated",
+                refined,
+                flags=re.IGNORECASE,
+            )
+            checks.append(
+                "Resolved refined statement contradiction: replaced 'Potentially Unexplored' wording with 'insufficiently investigated' to match Partially Addressed status."
+            )
+        if not refined:
+            addr_ids = ", ".join(c.component_id for c in comp_addr + comp_part) or "some aspects"
+            open_ids = ", ".join(c.component_id for c in comp_open) or "remaining integration aspects"
+            refined = (
+                f"Retrieved counter-evidence addresses or partially addresses {addr_ids}, while {open_ids} remain insufficiently investigated."
+            )
+    elif not refined:
+        refined = (
+            f"Potentially unexplored within the retrieved literature: {gap_description}"
+            if status == "Potentially Unexplored"
+            else gap_description
+        )
+
+    # Check synthesis_reasoning for component status contradictions
+    synth = synthesis_reasoning.strip()
+    for oc in comp_open:
+        cid = re.escape(oc.component_id)
+        contradiction_pat = rf"\b{cid}\b[^.:\n]{{0,70}}\b(?:is|was|are|were)\s+(?:partially\s+)?addressed\b"
+        if re.search(contradiction_pat, synth, flags=re.IGNORECASE) and not re.search(
+            rf"\b{cid}\b[^.:\n]{{0,90}}\b(?:insufficiently\s+investigated|remains\s+open|not\s+addressed|unaddressed)\b",
+            synth,
+            flags=re.IGNORECASE,
+        ):
+            checks.append(
+                f"Detected contradiction in synthesis reasoning: insufficiently investigated component {oc.component_id} was described as addressed/partially addressed without distinguishing its open status."
+            )
+
+    summary_parts = [
+        f"Addressed: {', '.join(c.component_id for c in comp_addr) or 'None'}",
+        f"Partially addressed: {', '.join(c.component_id for c in comp_part) or 'None'}",
+        f"Insufficiently investigated (remains open): {', '.join(c.component_id for c in comp_open) or 'None'}",
+    ]
+    reconciliation_line = f"Component-level status check — {'; '.join(summary_parts)}."
+    if "Component-level status check" not in synth:
+        synth = f"{synth} {reconciliation_line}".strip() if synth else reconciliation_line
+
+    if not checks:
+        checks.append(
+            "Verified consistent: component-level statuses, synthesis explanation, refined gap statement, and final verdict align."
+        )
+
+    return status, refined, synth, cleaned_comps, checks
+
+
 def assess_domain_relevance(
     topic: str,
     gap_text: str,
@@ -302,7 +653,9 @@ async def _validate_single_gap(
         )
 
         # Step 1: Decompose gap into atomic components + generate component-targeted adversarial queries
-        queries: List[str] = [f"{req.topic} {gap.title}"]
+        gap_query_text = f"{gap.title}. {gap.description}"
+        profiles = detect_gap_profiles(f"{req.topic}. {gap_query_text}")
+        llm_queries: List[str] = []
         components: List[Dict[str, str]] = []
         try:
             q_resp = await llm.complete_json(
@@ -330,31 +683,30 @@ async def _validate_single_gap(
                     )
             for q in (q_resp.get("queries") or [])[:3]:
                 if isinstance(q, str) and q.strip():
-                    queries.append(q.strip())
+                    llm_queries.append(q.strip())
         except (LLMConfigurationError, LLMProviderError):
             raise
         except Exception:
-            queries.append(gap.title)
+            llm_queries.append(gap.title)
 
         if not components:
             components = _split_gap_components_fallback(gap)
 
-        seen_q = set()
-        unique_queries: List[str] = []
-        for q in queries:
-            ql = q.lower().strip()
-            if ql not in seen_q:
-                seen_q.add(ql)
-                unique_queries.append(q)
+        unique_queries = build_targeted_validation_queries(req.topic, gap, llm_queries, profiles)
 
         # Step 2: Query OpenAlex, Semantic Scholar, arXiv for independent counter-evidence
-        adv_papers, _, _, _ = await discover_papers(
-            queries=unique_queries[:4],
+        disc_res = await discover_papers(
+            queries=unique_queries[:5],
             year_from=None,
             per_source_limit=10,
             max_results=14,
             ranking_query=f"{req.topic}. {gap.title}. {gap.description}",
             id_prefix=f"V{gap_idx}_P",
+            return_status=True,
+        )
+        adv_papers = disc_res[0]
+        adv_source_statuses: Dict[str, str] = (
+            disc_res[4] if len(disc_res) >= 5 and isinstance(disc_res[4], dict) else {}
         )
 
         # Strict leakage guard: exclude papers already in initial gap-generation corpus
@@ -366,7 +718,6 @@ async def _validate_single_gap(
             else:
                 disjoint_papers.append(p)
 
-        gap_query_text = f"{gap.title}. {gap.description}"
         scored_candidates: List[Tuple[PaperRecord, DomainRelevanceTier, float]] = []
         for p in disjoint_papers:
             tier, d_score = assess_domain_relevance(req.topic, gap_query_text, p)
@@ -424,64 +775,99 @@ async def _validate_single_gap(
                     )
                 )
 
-        if len(non_irrelevant_candidates) == 0:
-            irrel_count = len(candidate_papers)
-            conf, breakdown, strength_lvl, conf_exp = compute_calibrated_confidence(
-                "Insufficient Evidence", initial_papers, [], {}, 0.2
-            )
-            comp_assessments = [
-                GapComponentAssessment(
-                    component_id=c["component_id"],
-                    component_statement=c["statement"],
-                    status="insufficiently_investigated",
-                    explanation="No domain-relevant counter-evidence papers were retrieved for this component.",
+            if len(non_irrelevant_candidates) == 0:
+                irrel_count = len(candidate_papers)
+                conf, breakdown, strength_lvl, conf_exp = compute_calibrated_confidence(
+                    "Insufficient Evidence", initial_papers, [], {}, 0.2
                 )
-                for c in components
-            ]
-            refined = f"Insufficient evidence retrieved to validate '{gap.description}' within searched literature."
-            evolution = GapEvolution(
-                original_gap_statement=gap.description,
-                initial_supporting_papers=gap.evidence_paper_ids,
-                initial_supporting_passages=gap.evidence_passage_ids,
-                initial_confidence=gap.initial_confidence,
-                adversarial_queries=unique_queries,
-                counter_evidence_summary="No domain-relevant counter-evidence papers retrieved outside the initial corpus.",
-                evidence_classifications={"directly_addresses": 0, "partially_addresses": 0, "contextual_only": 0, "irrelevant": irrel_count},
-                components_addressed=[],
-                components_insufficiently_investigated=[c["statement"] for c in components],
-                final_validation_status="Insufficient Evidence",
-                refined_gap_statement=refined,
-                recommended_research_direction="Refine domain-specific keywords or inspect venue databases manually.",
-            )
-            return ValidatedGap(
-                gap_id=gap.gap_id,
-                title=gap.title,
-                description=gap.description,
-                refined_gap_statement=refined,
-                status="Insufficient Evidence",
-                evidence_strength_level=strength_lvl,
-                confidence_score=conf,
-                confidence_breakdown=breakdown,
-                confidence_explanation=conf_exp,
-                uncertainty_notes=(
-                    "No domain-relevant counter-evidence papers outside the initial corpus were retrieved "
-                    f"(excluded {excluded_leakage} initial-corpus and {irrel_count} off-domain candidates). "
-                    "Validation-confidence score reflects evidence coverage, not a calibrated statistical probability."
-                ),
-                search_queries_used=unique_queries,
-                adversarial_papers_checked=0,
-                excluded_leakage_papers=excluded_leakage,
-                excluded_irrelevant_papers=irrel_count,
-                component_assessments=comp_assessments,
-                evolution=evolution,
-                evidence_papers=[],
-                evidence_passage_ids=gap.evidence_passage_ids,
-                synthesis_reasoning=(
-                    "No domain-relevant adversarial papers were found outside the initial corpus. "
-                    "Per EGRAV policy, this is classified as Insufficient Evidence rather than claiming unexplored novelty."
-                ),
-                recommended_next_step="Refine domain-specific keywords or check venue databases manually.",
-            )
+                comp_assessments = [
+                    GapComponentAssessment(
+                        component_id=c["component_id"],
+                        component_statement=c["statement"],
+                        status="insufficiently_investigated",
+                        explanation="No domain-relevant counter-evidence papers were retrieved for this component.",
+                    )
+                    for c in components
+                ]
+                refined = (
+                    f"Insufficient domain-relevant counter-evidence retrieved to validate '{gap.description}' within searched literature."
+                )
+                rejected_audit_papers = [
+                    ValidationEvidencePaper(
+                        paper_id=p.paper_id,
+                        title=p.title,
+                        year=p.year,
+                        authors=p.authors,
+                        doi=p.doi,
+                        url=p.url,
+                        source=p.source,
+                        domain_relevance="irrelevant",
+                        domain_relevance_score=pre_domain_map[p.paper_id][1],
+                        relation="irrelevant",
+                        relevance_explanation="Excluded as off-domain / irrelevant during domain relevance filtering.",
+                        implementation_status="contextual",
+                        overlap_score=0.0,
+                        matched_passages=[],
+                    )
+                    for p in candidate_papers
+                ]
+                failed_sources = [f"{k} ({v})" for k, v in adv_source_statuses.items() if v != "ok"]
+                src_note = (
+                    f" Retrieval source failure(s): {', '.join(failed_sources)}; continued with available sources."
+                    if failed_sources
+                    else ""
+                )
+                evolution = GapEvolution(
+                    original_gap_statement=gap.description,
+                    initial_supporting_papers=gap.evidence_paper_ids,
+                    initial_supporting_passages=gap.evidence_passage_ids,
+                    initial_confidence=gap.initial_confidence,
+                    adversarial_queries=unique_queries,
+                    counter_evidence_summary=f"No domain-relevant counter-evidence papers retrieved outside the initial corpus ({irrel_count} irrelevant excluded).",
+                    evidence_classifications={"directly_addresses": 0, "partially_addresses": 0, "contextual_only": 0, "irrelevant": irrel_count},
+                    components_addressed=[],
+                    components_partially_addressed=[],
+                    components_insufficiently_investigated=[f"[{c['component_id']}] {c['statement']}" for c in components],
+                    final_validation_status="Insufficient Evidence",
+                    refined_gap_statement=refined,
+                    recommended_research_direction="Refine domain-specific keywords or inspect venue databases manually.",
+                )
+                return ValidatedGap(
+                    gap_id=gap.gap_id,
+                    title=gap.title,
+                    description=gap.description,
+                    refined_gap_statement=refined,
+                    status="Insufficient Evidence",
+                    evidence_strength_level=strength_lvl,
+                    confidence_score=conf,
+                    confidence_breakdown=breakdown,
+                    confidence_explanation=conf_exp,
+                    uncertainty_notes=(
+                        "No domain-relevant counter-evidence papers outside the initial corpus were retrieved "
+                        f"(excluded {excluded_leakage} initial-corpus and {irrel_count} off-domain candidates).{src_note} "
+                        "Validation-confidence score reflects evidence coverage, not a calibrated statistical probability."
+                    ),
+                    search_queries_used=unique_queries,
+                    adversarial_papers_checked=0,
+                    excluded_leakage_papers=excluded_leakage,
+                    excluded_irrelevant_papers=irrel_count,
+                    component_assessments=comp_assessments,
+                    evolution=evolution,
+                    evidence_papers=rejected_audit_papers,
+                    evidence_passage_ids=gap.evidence_passage_ids,
+                    accepted_passage_ids=[],
+                    contextual_passage_ids=[],
+                    rejected_passage_ids=[],
+                    consistency_checks=[
+                        "Verified consistent: 0 domain-relevant counter-evidence papers; all components remain insufficiently investigated and status set to Insufficient Evidence."
+                    ],
+                    source_statuses=adv_source_statuses,
+                    synthesis_reasoning=(
+                        "No domain-relevant adversarial papers were found outside the initial corpus. "
+                        "Per EGRAV policy, this is classified as Insufficient Evidence rather than claiming unexplored novelty."
+                    ),
+                    recommended_next_step="Refine domain-specific keywords or check venue databases manually.",
+                )
 
         adv_context = []
         for p in non_irrelevant_candidates:
@@ -506,16 +892,17 @@ async def _validate_single_gap(
             "You are an independent adversarial Research Gap Validation Agent.\n"
             "CRITICAL RULES:\n"
             "1. Domain & Task Precision (avoid false direct evidence): Distinguish papers that merely discuss a broader/adjacent "
-            "problem (e.g., general remote sensing or crop mapping instead of crop disease detection; general index computation instead of "
-            "automated disease-specific threshold selection; merely mentioning a problem vs. actually implementing and evaluating a solution). "
+            "problem (e.g., general remote sensing, irrigation, water status, yield estimation, or crop phenotyping instead of UAV crop disease thresholding; "
+            "generic CNN leaf classification instead of whole-leaf vs. lesion-cropped granularity comparison; "
+            "or general Grad-CAM/saliency maps instead of physiology-aligned XAI validated against biological symptoms/pathology annotations). "
             "Set 'implementation_status' to 'implemented_solution', 'discusses_only', or 'contextual'. "
             "Papers marked 'contextual' MUST be classified 'contextual_only', NOT 'directly_addresses' or 'partially_addresses'.\n"
             "2. Evidence Classification: For each paper assign 'domain_relevance' ('direct_evidence' | 'related_domain' | 'irrelevant') "
             "and 'relation' ('directly_addresses' | 'partially_addresses' | 'contextual_only' | 'irrelevant').\n"
             "3. Component-Wise Analysis: Evaluate EVERY provided gap component independently, identifying which components are "
             "'addressed', 'partially_addressed', or 'insufficiently_investigated' using only papers with matched passages.\n"
-            "4. Refined Gap Statement: Rewrite a precise refined gap statement reflecting what counter-evidence addressed vs. what remains open. "
-            "If unexplored, phrase strictly as 'Potentially Unexplored within the retrieved literature'—NEVER claim global novelty."
+            "4. Consistency & Refined Gap Statement: Your refined gap statement and synthesis_reasoning MUST strictly align with component statuses "
+            "(never describe an insufficiently_investigated component as partially_addressed without explaining why, and never say 'Potentially Unexplored' when status is Insufficient Evidence or Partially Addressed)."
         )
         user_prompt = f"""Topic: {req.topic}
 
@@ -602,19 +989,69 @@ Return JSON:
                 else "contextual"
             )  # type: ignore[assignment]
 
-            passages_for_p = matched_by_paper.get(p.paper_id, [])[:3] if final_tier != "irrelevant" else []
+            raw_matched = matched_by_paper.get(p.paper_id, [])
+            full_paper_text = f"{p.title}. {p.abstract} {' '.join(m.quote for m in raw_matched)}".strip()
+
+            guard_notes: List[str] = []
+            has_passages = len(raw_matched) > 0
             final_rel = _normalize_relation(
                 assess.get("relation"),
-                has_passages=len(passages_for_p) > 0,
+                has_passages=has_passages,
                 domain_tier=final_tier,
                 impl_status=impl_status,
             )
+
+            # Specialized Domain/Task Precision Guards (G2 granularity, G3 physiology XAI, G4 UAV disease)
+            if "image_granularity" in profiles and final_tier != "irrelevant":
+                if _is_off_target_for_granularity(full_paper_text):
+                    final_tier = "irrelevant"
+                    final_rel = "irrelevant"
+                    impl_status = "contextual"
+                    guard_notes.append(
+                        "Off-target for leaf-vs-lesion granularity: general crop/leaf disease study without lesion cropping, segmentation, or granularity evaluation."
+                    )
+
+            if "physiology_xai" in profiles and final_tier != "irrelevant":
+                xai_lvl = classify_xai_evidence_level(full_paper_text)
+                if xai_lvl == "general_xai_only":
+                    impl_status = "contextual"
+                    if final_rel in {"directly_addresses", "partially_addresses"}:
+                        final_rel = "contextual_only"
+                    guard_notes.append(
+                        "General XAI (Grad-CAM/saliency only) without diseased-region localization metrics, plant-pathology expert validation, or physiological symptom grounding; excluded from direct XAI counter-evidence."
+                    )
+                elif xai_lvl in {"lesion_localizing", "expert_validated"}:
+                    if final_rel == "directly_addresses":
+                        final_rel = "partially_addresses"
+                    guard_notes.append(
+                        f"XAI tier '{xai_lvl.replace('_', ' ')}' provides lesion/pathology-level evidence without full physiological symptom grounding."
+                    )
+                elif xai_lvl == "physiology_grounded":
+                    guard_notes.append(
+                        "XAI tier 'physiology grounded' links visual attributions to biological/pathological plant symptoms."
+                    )
+
+            if "uav_thresholding" in profiles and final_tier != "irrelevant":
+                if _is_adjacent_agri_without_disease_focus(p.title, p.abstract):
+                    impl_status = "contextual"
+                    if final_rel in {"directly_addresses", "partially_addresses"}:
+                        final_rel = "contextual_only"
+                    guard_notes.append(
+                        "Focuses on adjacent agricultural remote sensing (irrigation, water status, yield estimation, or crop phenotyping) rather than primary UAV crop disease thresholding; retained as contextual background only."
+                    )
 
             if final_tier == "irrelevant" or final_rel == "irrelevant":
                 final_tier = "irrelevant"
                 final_rel = "irrelevant"
                 if p in non_irrelevant_candidates:
                     excluded_irrelevant += 1
+
+            ev_cat = _relation_to_evidence_category(final_rel)
+            # Keep up to 2 passages on rejected papers for auditability, tagged rejected_irrelevant (never counted!)
+            kept_raw = raw_matched[:2] if final_rel == "irrelevant" else raw_matched[:3]
+            passages_for_p = [
+                mp.model_copy(update={"evidence_category": ev_cat}) for mp in kept_raw
+            ]
 
             explanation = str(
                 assess.get("relevance_explanation")
@@ -625,6 +1062,9 @@ Return JSON:
                 )
                 or "Retrieved during adversarial literature check."
             )
+            if guard_notes:
+                explanation = f"{explanation} [{' '.join(guard_notes)}]".strip()
+
             overlap_val = (
                 0.0
                 if final_tier == "irrelevant"
@@ -663,19 +1103,24 @@ Return JSON:
             and ep.relation != "irrelevant"
             and len(ep.matched_passages) > 0
         ]
-        valid_rel_pids = {ep.paper_id for ep in relevant_ev_papers}
-        valid_rel_psg_ids = {
-            mp.passage_id for ep in relevant_ev_papers for mp in ep.matched_passages
+        accepted_ev_papers = [
+            ep
+            for ep in relevant_ev_papers
+            if ep.relation in {"directly_addresses", "partially_addresses"}
+        ]
+        valid_comp_pids = {ep.paper_id for ep in accepted_ev_papers}
+        valid_comp_psg_ids = {
+            mp.passage_id for ep in accepted_ev_papers for mp in ep.matched_passages
         }
 
-        # Parse & validate component-wise assessments against passage-backed relevant papers
+        # Parse & validate component-wise assessments strictly against accepted passage-backed counter-evidence
         comp_assessments: List[GapComponentAssessment] = []
         raw_comps = eval_data.get("component_assessments") or []
         for idx_c, rc in enumerate(raw_comps, start=1):
             if not isinstance(rc, dict) or not str(rc.get("component_statement", "")).strip():
                 continue
-            spids = [str(pid) for pid in (rc.get("supporting_paper_ids") or []) if str(pid) in valid_rel_pids]
-            spsgs = [str(pid) for pid in (rc.get("supporting_passage_ids") or []) if str(pid) in valid_rel_psg_ids]
+            spids = [str(pid) for pid in (rc.get("supporting_paper_ids") or []) if str(pid) in valid_comp_pids]
+            spsgs = [str(pid) for pid in (rc.get("supporting_passage_ids") or []) if str(pid) in valid_comp_psg_ids]
             cst = str(rc.get("status", "insufficiently_investigated")).strip().lower()
             if cst not in {"addressed", "partially_addressed", "insufficiently_investigated"}:
                 cst = "insufficiently_investigated"
@@ -703,31 +1148,27 @@ Return JSON:
                 for c in components
             ]
 
-        status: ValidationStatus = eval_data.get("status", "Insufficient Evidence")  # type: ignore[assignment]
-        if status not in VALID_STATUSES:
-            status = "Insufficient Evidence"
+        raw_status: ValidationStatus = eval_data.get("status", "Insufficient Evidence")  # type: ignore[assignment]
+        if raw_status not in VALID_STATUSES:
+            raw_status = "Insufficient Evidence"
 
         direct_addr_cnt = sum(1 for ep in relevant_ev_papers if ep.relation == "directly_addresses")
         partial_addr_cnt = sum(1 for ep in relevant_ev_papers if ep.relation == "partially_addresses")
-        comp_addr_cnt = sum(1 for ca in comp_assessments if ca.status == "addressed")
-        comp_part_cnt = sum(1 for ca in comp_assessments if ca.status == "partially_addressed")
-        comp_open_cnt = sum(1 for ca in comp_assessments if ca.status == "insufficiently_investigated")
 
-        if len(relevant_ev_papers) == 0:
-            status = "Insufficient Evidence"
-        elif direct_addr_cnt >= 1 and comp_open_cnt == 0:
-            status = "Already Addressed"
-        elif (direct_addr_cnt >= 1 or partial_addr_cnt >= 1) and (comp_open_cnt > 0 or partial_addr_cnt >= 1):
-            status = "Partially Addressed"
-        elif direct_addr_cnt == 0 and partial_addr_cnt == 0:
-            if comp_addr_cnt > 0 or comp_part_cnt > 0:
-                status = "Partially Addressed"
-            elif len(relevant_ev_papers) >= 2 and any(
-                ep.domain_relevance == "direct_evidence" for ep in relevant_ev_papers
-            ):
-                status = "Potentially Unexplored" if status == "Potentially Unexplored" else "Insufficient Evidence"
-            else:
-                status = "Insufficient Evidence"
+        status, refined_statement, synth_reasoning, comp_assessments, consistency_checks = reconcile_gap_consistency(
+            gap_description=gap.description,
+            raw_status=raw_status,
+            refined_statement=str(eval_data.get("refined_gap_statement") or "").strip(),
+            synthesis_reasoning=str(
+                eval_data.get("synthesis_reasoning")
+                or "Evaluated proposed gap against domain-filtered, passage-backed counter-evidence literature."
+            ),
+            comp_assessments=comp_assessments,
+            accepted_ev_papers=accepted_ev_papers,
+            relevant_ev_papers=relevant_ev_papers,
+            direct_addr_cnt=direct_addr_cnt,
+            partial_addr_cnt=partial_addr_cnt,
+        )
 
         llm_raw_conf = float(eval_data.get("confidence_score", 0.55) or 0.55)
         calibrated_conf, conf_breakdown, strength_lvl, conf_exp = compute_calibrated_confidence(
@@ -748,23 +1189,29 @@ Return JSON:
                 "as background context and excluded from establishing direct counter-evidence."
             )
 
-        refined_statement = str(eval_data.get("refined_gap_statement") or "").strip()
-        if not refined_statement:
-            if status == "Potentially Unexplored":
-                refined_statement = f"Potentially unexplored within the retrieved literature: {gap.description}"
-            else:
-                refined_statement = gap.description
+        accepted_psg_ids = list(
+            dict.fromkeys(mp.passage_id for ep in accepted_ev_papers for mp in ep.matched_passages)
+        )
+        contextual_psg_ids = list(
+            dict.fromkeys(mp.passage_id for ep in contextual_papers for mp in ep.matched_passages)
+        )
+        rejected_psg_ids = list(
+            dict.fromkeys(
+                mp.passage_id
+                for ep in evidence_papers
+                if ep.relation == "irrelevant" or ep.domain_relevance == "irrelevant"
+                for mp in ep.matched_passages
+            )
+        )
+        all_ev_pids = list(dict.fromkeys(list(gap.evidence_passage_ids) + accepted_psg_ids))
 
-        all_ev_pids = list(gap.evidence_passage_ids)
-        for ep in relevant_ev_papers:
-            for mp in ep.matched_passages:
-                if mp.passage_id not in all_ev_pids:
-                    all_ev_pids.append(mp.passage_id)
-
+        failed_sources = [f"{k} ({v})" for k, v in adv_source_statuses.items() if v != "ok"]
         uncertainty_base = str(
             eval_data.get("uncertainty_notes")
             or "Validation reflects disjoint domain-relevant scholarly records and is bounded by abstract/open-access PDF coverage."
         ).strip()
+        if failed_sources:
+            uncertainty_base += f" Adversarial source notice: {', '.join(failed_sources)}; continued with available providers."
         if "calibrated" not in uncertainty_base.lower():
             uncertainty_base += (
                 f" Validation-confidence score ({int(calibrated_conf * 100)}%, {strength_lvl}) is an "
@@ -780,7 +1227,12 @@ Return JSON:
         comps_addressed = [
             f"[{ca.component_id}] {ca.component_statement}"
             for ca in comp_assessments
-            if ca.status in {"addressed", "partially_addressed"}
+            if ca.status == "addressed"
+        ]
+        comps_partially = [
+            f"[{ca.component_id}] {ca.component_statement}"
+            for ca in comp_assessments
+            if ca.status == "partially_addressed"
         ]
         comps_open = [
             f"[{ca.component_id}] {ca.component_statement}"
@@ -790,7 +1242,8 @@ Return JSON:
         counter_summary = (
             f"Checked {len(relevant_ev_papers)} relevant passage-backed papers "
             f"({rel_counts['directly_addresses']} direct, {rel_counts['partially_addresses']} partial, "
-            f"{rel_counts['contextual_only']} contextual; {rel_counts['irrelevant']} irrelevant excluded)."
+            f"{rel_counts['contextual_only']} contextual; {rel_counts['irrelevant']} irrelevant excluded). "
+            f"Accepted passages: {len(accepted_psg_ids)}, Contextual passages: {len(contextual_psg_ids)}, Rejected irrelevant passages (audit only): {len(rejected_psg_ids)}."
         )
         next_step = str(
             eval_data.get("recommended_next_step")
@@ -806,6 +1259,7 @@ Return JSON:
             counter_evidence_summary=counter_summary,
             evidence_classifications=rel_counts,
             components_addressed=comps_addressed,
+            components_partially_addressed=comps_partially,
             components_insufficiently_investigated=comps_open,
             final_validation_status=status,
             refined_gap_statement=refined_statement,
@@ -832,10 +1286,12 @@ Return JSON:
             evolution=evolution,
             evidence_papers=evidence_papers,
             evidence_passage_ids=all_ev_pids,
-            synthesis_reasoning=str(
-                eval_data.get("synthesis_reasoning")
-                or "Evaluated proposed gap against domain-filtered, passage-backed counter-evidence literature."
-            ),
+            accepted_passage_ids=accepted_psg_ids,
+            contextual_passage_ids=contextual_psg_ids,
+            rejected_passage_ids=rejected_psg_ids,
+            consistency_checks=consistency_checks,
+            source_statuses=adv_source_statuses,
+            synthesis_reasoning=synth_reasoning,
             recommended_next_step=next_step,
         )
 
