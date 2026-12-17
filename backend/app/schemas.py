@@ -36,12 +36,58 @@ class AnalysisRequest(BaseModel):
     llm_config: Optional[LLMConfig] = None
 
 
+SourceStatusCode = Literal[
+    "SUCCESS_WITH_RESULTS",
+    "SUCCESS_ZERO_RESULTS",
+    "RATE_LIMITED",
+    "AUTHENTICATION_ERROR",
+    "API_ERROR",
+    "NETWORK_ERROR",
+    "TIMEOUT",
+]
+BlockType = Literal["narrative", "table", "figure_caption", "diagram_ocr", "references"]
+ExtractionSourceType = Literal["selectable_text", "ocr", "abstract"]
+VerificationStatus = Literal["verified_exact", "verified_normalized", "unverified_rejected"]
+AttributionType = Literal["own_finding", "cited_literature", "comparative_benchmark", "unclear"]
+MissingInfoStatus = Literal[
+    "reported",
+    "not_reported_in_paper",
+    "extraction_failed",
+    "incomplete_paper_coverage",
+    "evidence_not_found_after_search",
+]
+ClaimSupportStatus = Literal[
+    "supported",
+    "quote_verified_claim_unverified",
+    "unverified_rejected",
+]
+NLIRelation = Literal["entailment", "contradiction", "neutral", "unavailable", "error"]
+SemanticClaimOutcome = Literal[
+    "supported",
+    "partially_supported",
+    "contradicted",
+    "unverified_insufficient_evidence",
+]
+
+
+class ProvenanceRef(BaseModel):
+    paper_id: str
+    passage_id: Optional[str] = None
+    page_number: Optional[int] = None
+    section: Optional[str] = None
+    block_type: Optional[BlockType] = None
+    valid: bool = True
+
+
 class Passage(BaseModel):
     passage_id: str
     paper_id: str
     section: str = "Abstract"
     text: str
     page_number: Optional[int] = None
+    page_end: Optional[int] = None
+    block_type: BlockType = "narrative"
+    extraction_source: ExtractionSourceType = "selectable_text"
 
 
 class PaperRecord(BaseModel):
@@ -64,13 +110,93 @@ class PaperRecord(BaseModel):
     candidate_pdf_urls: List[str] = Field(default_factory=list)
     metadata_verified: bool = False
     metadata_sources: List[str] = Field(default_factory=list)
+    total_pages: Optional[int] = None
+    pages_processed: Optional[int] = None
+    content_pages_processed: Optional[int] = None
+    reference_pages_excluded: Optional[int] = None
+    pages_not_processed: Optional[int] = None
+    references_start_page: Optional[int] = None
+    extraction_complete: Optional[bool] = None
+    truncation_reason: Optional[str] = None
     passages: List[Passage] = Field(default_factory=list)
+
+
+class QuoteVerification(BaseModel):
+    original_quote: str
+    normalized_quote: str = ""
+    verification_status: VerificationStatus
+    matched_passage_id: Optional[str] = None
+    page_number: Optional[int] = None
+    section: Optional[str] = None
+    block_type: Optional[BlockType] = None
+    context_snippet: Optional[str] = None
+
+
+class PassageEvidenceAssessment(BaseModel):
+    paper_id: str
+    passage_id: str
+    section: Optional[str] = None
+    page_number: Optional[int] = None
+    block_type: Optional[BlockType] = None
+    provenance_valid: bool = True
+    quote_verified: bool = False
+    relation: NLIRelation = "neutral"
+    entailment_score: float = 0.0
+    contradiction_score: float = 0.0
+    neutral_score: float = 0.0
+    evidence_role: Literal["direct_support", "contradicting", "contextual", "rejected_unverified"] = "contextual"
+    reason: str = ""
+
+
+class ClauseAssessment(BaseModel):
+    clause_text: str
+    outcome: SemanticClaimOutcome
+    nli_label: NLIRelation = "neutral"
+    entailment_score: float = 0.0
+    contradiction_score: float = 0.0
+    neutral_score: float = 0.0
+    supporting_passage_ids: List[str] = Field(default_factory=list)
+    contradicting_passage_ids: List[str] = Field(default_factory=list)
+    reason: str = ""
+
+
+class ClaimNLISummary(BaseModel):
+    status: Literal["available", "unavailable", "error"] = "available"
+    backend: str = "deterministic_semantic_nli"
+    model_name: str = "egrav-semantic-nli-v2"
+    scores_calibrated: bool = False
+    error_reason: Optional[str] = None
+    max_entailment_score: float = 0.0
+    max_contradiction_score: float = 0.0
+    conflicting_evidence: bool = False
+    deduplicated_source_count: int = 0
 
 
 class EvidenceClaim(BaseModel):
     claim: str
     passage_ids: List[str] = Field(default_factory=list)
     evidence_quotes: List[str] = Field(default_factory=list)
+    quote_verifications: List[QuoteVerification] = Field(default_factory=list)
+    attribution: AttributionType = "unclear"
+    claim_support_status: Optional[ClaimSupportStatus] = None
+    semantic_outcome: Optional[SemanticClaimOutcome] = None
+    support_reason: Optional[str] = None
+    provenance_refs: List[ProvenanceRef] = Field(default_factory=list)
+    rejected_quotes: List[str] = Field(default_factory=list)
+    clause_assessments: List[ClauseAssessment] = Field(default_factory=list)
+    passage_assessments: List[PassageEvidenceAssessment] = Field(default_factory=list)
+    nli_summary: Optional[ClaimNLISummary] = None
+
+
+class AttributedItem(BaseModel):
+    text: str
+    attribution: AttributionType = "unclear"
+    passage_ids: List[str] = Field(default_factory=list)
+    evidence_quotes: List[str] = Field(default_factory=list)
+    quote_verifications: List[QuoteVerification] = Field(default_factory=list)
+    provenance_refs: List[ProvenanceRef] = Field(default_factory=list)
+    support_status: Optional[ClaimSupportStatus] = None
+    semantic_outcome: Optional[SemanticClaimOutcome] = None
 
 
 class PaperExtraction(BaseModel):
@@ -92,9 +218,16 @@ class PaperExtraction(BaseModel):
     experimental_results: List[str] = Field(default_factory=list)
     own_experimental_results: List[str] = Field(default_factory=list)
     quoted_literature_results: List[str] = Field(default_factory=list)
+    attributed_results: List[AttributedItem] = Field(default_factory=list)
+    attributed_methodologies: List[AttributedItem] = Field(default_factory=list)
+    attributed_datasets: List[AttributedItem] = Field(default_factory=list)
+    attributed_metrics: List[AttributedItem] = Field(default_factory=list)
     limitations: List[EvidenceClaim] = Field(default_factory=list)
     future_directions: List[EvidenceClaim] = Field(default_factory=list)
     key_findings: List[EvidenceClaim] = Field(default_factory=list)
+    rejected_claims: List[EvidenceClaim] = Field(default_factory=list)
+    field_statuses: Dict[str, MissingInfoStatus] = Field(default_factory=dict)
+    missing_info_reasons: Dict[str, str] = Field(default_factory=dict)
     llm_provider_used: Optional[str] = None
     llm_model_used: Optional[str] = None
     fallback_used: bool = False
@@ -114,6 +247,8 @@ class ComparativeMatrixRow(BaseModel):
     dimension: str
     synthesis: str
     paper_notes: Dict[str, str] = Field(default_factory=dict)
+    paper_provenance: Dict[str, List[ProvenanceRef]] = Field(default_factory=dict)
+    paper_missing_status: Dict[str, MissingInfoStatus] = Field(default_factory=dict)
 
 
 class SharedLimitationItem(BaseModel):
@@ -130,6 +265,8 @@ class ComparativeAnalysis(BaseModel):
     conflicting_or_complementary_findings: List[str] = Field(default_factory=list)
     dataset_and_setting_differences: List[str] = Field(default_factory=list)
     evidence_citations: List[str] = Field(default_factory=list)
+    validated_citations: List[ProvenanceRef] = Field(default_factory=list)
+    invalid_citations: List[str] = Field(default_factory=list)
     suggested_future_directions: List[str] = Field(default_factory=list)
     comparison_matrix: List[ComparativeMatrixRow] = Field(default_factory=list)
 
@@ -146,6 +283,10 @@ class ProposedGap(BaseModel):
     evidence_paper_ids: List[str] = Field(default_factory=list)
     evidence_passage_ids: List[str] = Field(default_factory=list)
     evidence_quotes: List[str] = Field(default_factory=list)
+    provenance_refs: List[ProvenanceRef] = Field(default_factory=list)
+    quote_verifications: List[QuoteVerification] = Field(default_factory=list)
+    comparative_links: List[str] = Field(default_factory=list)
+    invalid_references: List[str] = Field(default_factory=list)
     initial_confidence: float = 0.5
 
 
@@ -153,11 +294,16 @@ class MatchedPassage(BaseModel):
     passage_id: str
     section: str
     quote: str
+    page_number: Optional[int] = None
+    block_type: Optional[BlockType] = None
     similarity_score: float = 0.0
     nli_label: Literal[
         "contradicts_novelty", "partially_entails", "supports_novelty", "neutral"
     ] = "neutral"
     entailment_score: float = 0.0
+    nli_relation: Optional[NLIRelation] = None
+    contradiction_score: float = 0.0
+    nli_backend: Optional[str] = None
     evidence_category: Literal[
         "accepted_direct",
         "accepted_partial",
@@ -250,6 +396,8 @@ class ValidatedGap(BaseModel):
     rejected_passage_ids: List[str] = Field(default_factory=list)
     consistency_checks: List[str] = Field(default_factory=list)
     source_statuses: Dict[str, str] = Field(default_factory=dict)
+    sources_detailed_status: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    search_outcome_status: Optional[MissingInfoStatus] = None
     synthesis_reasoning: str
     recommended_next_step: str
 
@@ -283,6 +431,7 @@ class DiscoveryStats(BaseModel):
     selection_note: str = ""
     sources_breakdown: Dict[str, int] = Field(default_factory=dict)
     sources_status: Dict[str, str] = Field(default_factory=dict)
+    sources_detailed_status: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
 
 class EGRAVReport(BaseModel):

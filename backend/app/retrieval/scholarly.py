@@ -24,15 +24,36 @@ logger = logging.getLogger("egrav.scholarly")
 _S2_SEMAPHORE = asyncio.Semaphore(1)
 _S2_LAST_REQUEST_AT: float = 0.0
 _S2_COOLDOWN_UNTIL: float = 0.0
+_S2_LAST_RETRY_AFTER: Optional[float] = None
 _CROSSREF_CACHE: Dict[str, Dict[str, Any]] = {}
+_SCHOLARLY_QUERY_CACHE: Dict[Tuple[str, str, int, Optional[int]], Tuple[float, List[PaperRecord], str]] = {}
+_SCHOLARLY_CACHE_TTL_SECONDS = 300.0
 
 
 def reset_s2_rate_limiter() -> None:
-    """Reset Semantic Scholar pacing and cooldown state (primarily for tests)."""
-    global _S2_LAST_REQUEST_AT, _S2_COOLDOWN_UNTIL
+    """Reset Semantic Scholar pacing, cooldown, and query cache state (primarily for tests)."""
+    global _S2_LAST_REQUEST_AT, _S2_COOLDOWN_UNTIL, _S2_LAST_RETRY_AFTER
     _S2_LAST_REQUEST_AT = 0.0
     _S2_COOLDOWN_UNTIL = 0.0
+    _S2_LAST_RETRY_AFTER = None
     _CROSSREF_CACHE.clear()
+    _SCHOLARLY_QUERY_CACHE.clear()
+
+
+def classify_source_state(raw_status: str, result_count: int) -> str:
+    """Map an internal HTTP/transport status string + result count to an explicit 7-state code."""
+    st = (raw_status or "").strip().lower()
+    if st == "ok":
+        return "SUCCESS_WITH_RESULTS" if result_count > 0 else "SUCCESS_ZERO_RESULTS"
+    if st == "http_429":
+        return "RATE_LIMITED"
+    if st in {"http_401", "http_403"}:
+        return "AUTHENTICATION_ERROR"
+    if st == "timeout":
+        return "TIMEOUT"
+    if st == "network_error":
+        return "NETWORK_ERROR"
+    return "API_ERROR"
 
 _GENERIC_DISCOVERY_WORDS = {
     "ai", "based", "using", "via", "for", "with", "under", "and", "the", "from",
@@ -80,15 +101,17 @@ def _reconstruct_openalex_abstract(inverted_index: Optional[Dict[str, List[int]]
     return " ".join(w for w in words if w).strip()
 
 
-async def _get_with_backoff(
+async def _get_with_backoff_meta(
     url: str,
     params: Optional[Dict[str, str]] = None,
     headers: Optional[Dict[str, str]] = None,
     timeout: float = 20.0,
     max_attempts: int = 3,
     source_name: str = "scholarly",
-) -> Tuple[Optional[httpx.Response], str]:
+    max_retry_after: float = 30.0,
+) -> Tuple[Optional[httpx.Response], str, Dict[str, Any]]:
     last_status = "request_failed"
+    meta: Dict[str, Any] = {"retry_after": None, "status_code": None}
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         for attempt in range(max_attempts):
             try:
@@ -107,7 +130,7 @@ async def _get_with_backoff(
                     await asyncio.sleep(delay)
                     continue
                 logger.warning("Scholarly timeout exhausted | source=%s status=%s", source_name, last_status)
-                return None, last_status
+                return None, last_status, meta
             except httpx.TransportError as exc:
                 last_status = "network_error"
                 if attempt < max_attempts - 1:
@@ -122,18 +145,32 @@ async def _get_with_backoff(
                     )
                     await asyncio.sleep(delay)
                     continue
-                return None, last_status
+                return None, last_status, meta
             except Exception:
-                return None, "request_failed"
+                return None, "request_failed", meta
 
+            meta["status_code"] = resp.status_code
             if resp.status_code == 200:
-                return resp, "ok"
+                return resp, "ok", meta
             last_status = f"http_{resp.status_code}"
+            if resp.status_code in {401, 403}:
+                logger.warning(
+                    "Scholarly auth error | source=%s status=%s (not retrying)",
+                    source_name,
+                    last_status,
+                )
+                return None, last_status, meta
+
+            resp_headers = getattr(resp, "headers", None) or {}
+            ra_raw = resp_headers.get("Retry-After") or resp_headers.get("retry-after")
+            ra_secs = parse_retry_after(ra_raw, max_delay=max_retry_after)
+            if ra_secs is not None:
+                meta["retry_after"] = ra_secs
+
             if resp.status_code in {429, 500, 502, 503, 504} and attempt < max_attempts - 1:
                 base_delay = 1.2 * (2**attempt) + random.uniform(0.1, 0.45)
-                resp_headers = getattr(resp, "headers", None) or {}
-                ra_secs = parse_retry_after(resp_headers.get("Retry-After"), max_delay=15.0)
-                delay = round(max(base_delay, ra_secs) if ra_secs is not None else base_delay, 2)
+                capped_ra = min(ra_secs, 15.0) if ra_secs is not None else None
+                delay = round(max(base_delay, capped_ra) if capped_ra is not None else base_delay, 2)
                 logger.warning(
                     "Scholarly transient error | source=%s status=%s attempt=%s/%s delay_s=%s retry_after=%s",
                     source_name,
@@ -146,13 +183,33 @@ async def _get_with_backoff(
                 await asyncio.sleep(delay)
                 continue
             logger.warning(
-                "Scholarly request failed | source=%s status=%s attempt=%s",
+                "Scholarly request failed | source=%s status=%s attempt=%s retry_after=%s",
                 source_name,
                 last_status,
                 attempt + 1,
+                ra_secs,
             )
-            return None, last_status
-    return None, last_status
+            return None, last_status, meta
+    return None, last_status, meta
+
+
+async def _get_with_backoff(
+    url: str,
+    params: Optional[Dict[str, str]] = None,
+    headers: Optional[Dict[str, str]] = None,
+    timeout: float = 20.0,
+    max_attempts: int = 3,
+    source_name: str = "scholarly",
+) -> Tuple[Optional[httpx.Response], str]:
+    resp, status, _meta = await _get_with_backoff_meta(
+        url=url,
+        params=params,
+        headers=headers,
+        timeout=timeout,
+        max_attempts=max_attempts,
+        source_name=source_name,
+    )
+    return resp, status
 
 
 async def search_openalex(
@@ -176,7 +233,12 @@ async def search_openalex(
     )
     if not resp:
         return [], status
-    data = resp.json()
+    try:
+        data = resp.json()
+    except Exception:
+        return [], "parse_error"
+    if not isinstance(data, dict):
+        return [], "parse_error"
 
     papers: List[PaperRecord] = []
     for item in data.get("results", []):
@@ -232,6 +294,11 @@ async def search_openalex(
 async def search_semantic_scholar(
     query: str, limit: int = 12, year_from: Optional[int] = None
 ) -> Tuple[List[PaperRecord], str]:
+    cache_key = ("semantic_scholar", query.strip().lower(), min(limit, 25), year_from)
+    cached = _SCHOLARLY_QUERY_CACHE.get(cache_key)
+    if cached and (time.monotonic() - cached[0]) < _SCHOLARLY_CACHE_TTL_SECONDS:
+        return [p.model_copy(deep=True) for p in cached[1]], cached[2]
+
     params: Dict[str, str] = {
         "query": query,
         "limit": str(min(limit, 25)),
@@ -244,7 +311,7 @@ async def search_semantic_scholar(
         headers["x-api-key"] = settings.semantic_scholar_api_key
 
     async with _S2_SEMAPHORE:
-        global _S2_LAST_REQUEST_AT, _S2_COOLDOWN_UNTIL
+        global _S2_LAST_REQUEST_AT, _S2_COOLDOWN_UNTIL, _S2_LAST_RETRY_AFTER
         now = time.monotonic()
         if now < _S2_COOLDOWN_UNTIL:
             return [], "http_429"
@@ -252,26 +319,35 @@ async def search_semantic_scholar(
         min_interval = (
             configured_interval
             if configured_interval > 0
-            else (0.25 if settings.semantic_scholar_api_key else 1.05)
+            else (0.25 if settings.semantic_scholar_api_key else 1.15)
         )
         elapsed = now - _S2_LAST_REQUEST_AT
         if elapsed < min_interval:
             await asyncio.sleep(min_interval - elapsed)
         _S2_LAST_REQUEST_AT = time.monotonic()
-        resp, status = await _get_with_backoff(
+        resp, status, meta = await _get_with_backoff_meta(
             "https://api.semanticscholar.org/graph/v1/paper/search",
             params=params,
             headers=headers,
             source_name="semantic_scholar",
+            max_retry_after=60.0,
         )
         if status == "http_429":
-            resp_headers = getattr(resp, "headers", None) or {}
-            ra = parse_retry_after(resp_headers.get("Retry-After"), max_delay=20.0) if resp else None
-            _S2_COOLDOWN_UNTIL = time.monotonic() + (ra or 8.0)
+            ra = meta.get("retry_after")
+            _S2_LAST_RETRY_AFTER = ra
+            cooldown = float(ra) if ra is not None else 15.0
+            _S2_COOLDOWN_UNTIL = time.monotonic() + cooldown
+        elif status == "ok":
+            _S2_LAST_RETRY_AFTER = None
 
     if not resp:
         return [], status
-    data = resp.json()
+    try:
+        data = resp.json()
+    except Exception:
+        return [], "parse_error"
+    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+        return [], "parse_error"
 
     papers: List[PaperRecord] = []
     for item in data.get("data", []):
@@ -310,6 +386,11 @@ async def search_semantic_scholar(
                 citation_count=int(item.get("citationCount") or 0),
             )
         )
+    _SCHOLARLY_QUERY_CACHE[cache_key] = (
+        time.monotonic(),
+        [p.model_copy(deep=True) for p in papers],
+        "ok",
+    )
     return papers, "ok"
 
 
@@ -592,6 +673,7 @@ async def discover_papers(
     id_prefix: str = "P",
     return_status: bool = False,
     filter_irrelevant: bool = False,
+    return_detailed_status: bool = False,
 ):
     """Run multi-source search across OpenAlex, Semantic Scholar, and arXiv."""
     dedup_queries: List[str] = []
@@ -618,31 +700,86 @@ async def discover_papers(
     raw_papers: List[PaperRecord] = []
     source_counts: Dict[str, int] = {"openalex": 0, "semantic_scholar": 0, "arxiv": 0}
     source_statuses: Dict[str, str] = {}
+    source_query_stats: Dict[str, Dict[str, Any]] = {
+        src: {
+            "queries_total": 0,
+            "queries_succeeded": 0,
+            "queries_failed": 0,
+            "failed_statuses": [],
+            "results_count": 0,
+        }
+        for src in ("openalex", "semantic_scholar", "arxiv")
+    }
 
     for src, res in zip(task_sources, results):
+        qstat = source_query_stats[src]
+        qstat["queries_total"] += 1
         if isinstance(res, tuple):
             items, status = res
             for p in items:
                 raw_papers.append(p)
                 source_counts[p.source] = source_counts.get(p.source, 0) + 1
-            if source_statuses.get(src) != "ok" or (source_counts.get(src, 0) == 0 and status != "ok"):
-                source_statuses[src] = status
+                qstat["results_count"] += 1
+            if status == "ok":
+                qstat["queries_succeeded"] += 1
+            else:
+                qstat["queries_failed"] += 1
+                if status not in qstat["failed_statuses"]:
+                    qstat["failed_statuses"].append(status)
         else:
-            source_statuses.setdefault(src, "error")
+            qstat["queries_failed"] += 1
+            if "error" not in qstat["failed_statuses"]:
+                qstat["failed_statuses"].append("error")
+
+    source_detailed_status: Dict[str, Dict[str, Any]] = {}
+    for src, qstat in source_query_stats.items():
+        if qstat["queries_failed"] > 0:
+            primary_fail = qstat["failed_statuses"][0]
+            for preferred in ("http_401", "http_403", "http_429", "timeout", "network_error"):
+                if preferred in qstat["failed_statuses"]:
+                    primary_fail = preferred
+                    break
+            source_statuses[src] = primary_fail
+            state_code = classify_source_state(primary_fail, qstat["results_count"])
+        else:
+            source_statuses[src] = "ok"
+            state_code = classify_source_state("ok", qstat["results_count"])
+
+        detail_entry: Dict[str, Any] = {
+            "state": state_code,
+            "legacy_status": source_statuses[src],
+            "results_count": qstat["results_count"],
+            "queries_total": qstat["queries_total"],
+            "queries_succeeded": qstat["queries_succeeded"],
+            "queries_failed": qstat["queries_failed"],
+            "failed_statuses": list(qstat["failed_statuses"]),
+            "partial_results": bool(qstat["queries_failed"] > 0 and qstat["results_count"] > 0),
+        }
+        if (
+            src == "semantic_scholar"
+            and _S2_LAST_RETRY_AFTER is not None
+            and "http_429" in qstat["failed_statuses"]
+        ):
+            detail_entry["retry_after_seconds"] = _S2_LAST_RETRY_AFTER
+        source_detailed_status[src] = detail_entry
 
     for src, st in source_statuses.items():
+        dstate = source_detailed_status[src]["state"]
         if st != "ok":
             logger.warning(
-                "Scholarly source degraded | source=%s status=%s count=%s",
+                "Scholarly source degraded | source=%s state=%s status=%s count=%s failed_queries=%s/%s",
                 src,
+                dstate,
                 st,
                 source_counts.get(src, 0),
+                source_detailed_status[src]["queries_failed"],
+                source_detailed_status[src]["queries_total"],
             )
         else:
             logger.info(
-                "Scholarly source completed | source=%s status=%s count=%s",
+                "Scholarly source completed | source=%s state=%s count=%s",
                 src,
-                st,
+                dstate,
                 source_counts.get(src, 0),
             )
 
@@ -654,6 +791,17 @@ async def discover_papers(
         filter_irrelevant=filter_irrelevant,
         return_counts=True,
     )
+    if return_detailed_status:
+        return (
+            ranked,
+            len(raw_papers),
+            dupes,
+            source_counts,
+            source_statuses,
+            rejected_cnt,
+            eligible_cnt,
+            source_detailed_status,
+        )
     if return_status:
         return (
             ranked,

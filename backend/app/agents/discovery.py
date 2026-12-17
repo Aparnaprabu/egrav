@@ -9,7 +9,7 @@ from app.config import settings
 from app.llm.client import LLMConfigurationError, LLMProviderError, llm_log_context
 from app.nlp.vector_store import PassageVectorStore
 from app.retrieval.pdf_parser import enrich_paper_passages
-from app.retrieval.scholarly import discover_papers, verify_paper_metadata
+from app.retrieval.scholarly import classify_source_state, discover_papers, verify_paper_metadata
 from app.schemas import DiscoveryStats
 
 logger = logging.getLogger("egrav.discovery")
@@ -57,7 +57,7 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
             if req.domain_filter:
                 queries.append(f"{req.topic} {req.domain_filter}")
 
-    ranked_papers, total_raw, dupes, source_counts, source_statuses, rejected_cnt, eligible_cnt = await discover_papers(
+    disc_res = await discover_papers(
         queries=queries,
         year_from=req.year_from,
         per_source_limit=12,
@@ -66,6 +66,26 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
         id_prefix="P",
         return_status=True,
         filter_irrelevant=True,
+        return_detailed_status=True,
+    )
+    ranked_papers = disc_res[0]
+    total_raw = disc_res[1]
+    dupes = disc_res[2]
+    source_counts = disc_res[3]
+    source_statuses = disc_res[4]
+    rejected_cnt = disc_res[5] if len(disc_res) >= 6 else 0
+    eligible_cnt = disc_res[6] if len(disc_res) >= 7 else len(ranked_papers)
+    source_detailed_status = (
+        disc_res[7]
+        if len(disc_res) >= 8 and isinstance(disc_res[7], dict)
+        else {
+            src: {
+                "state": classify_source_state(st, source_counts.get(src, 0)),
+                "legacy_status": st,
+                "results_count": source_counts.get(src, 0),
+            }
+            for src, st in source_statuses.items()
+        }
     )
 
     degraded_sources = [f"{src}={st}" for src, st in source_statuses.items() if st != "ok"]
@@ -117,7 +137,12 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
         max_pdf_papers=requested_count if req.fetch_pdfs else 0,
     )
 
-    all_passages = [psg for p in enriched for psg in p.passages]
+    all_passages = [
+        psg
+        for p in enriched
+        for psg in p.passages
+        if psg.block_type != "diagram_ocr"
+    ]
     emb_mode = req.embedding_mode or settings.embedding_mode
     vector_store = PassageVectorStore(
         embedding_mode=emb_mode,
@@ -144,6 +169,7 @@ async def run_discovery_agent(state: EGRAVState) -> EGRAVState:
         selection_note=selection_note,
         sources_breakdown=source_counts,
         sources_status=source_statuses,
+        sources_detailed_status=source_detailed_status,
     )
 
     elapsed = round(time.perf_counter() - t0, 2)

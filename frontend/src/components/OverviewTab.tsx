@@ -68,8 +68,16 @@ export const OverviewTab: React.FC<{
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 text-xs">
             <span className="font-semibold text-slate-500">Scholarly Sources Queried:</span>
             {Object.entries(stats.sources_breakdown).map(([src, count]) => {
+              const det = stats.sources_detailed_status?.[src];
               const st = stats.sources_status?.[src];
-              const isDegraded = Boolean(st && st !== "ok");
+              const stateLabel = det?.state || st;
+              const isDegraded = det
+                ? !["SUCCESS_WITH_RESULTS", "SUCCESS_ZERO_RESULTS"].includes(det.state)
+                : Boolean(st && st !== "ok");
+              const retryNote = det?.retry_after_seconds
+                ? ` · retry-after ${det.retry_after_seconds}s`
+                : "";
+              const partialNote = det?.partial_results ? " · partial" : "";
               return (
                 <span
                   key={src}
@@ -80,7 +88,7 @@ export const OverviewTab: React.FC<{
                   }`}
                 >
                   {src}: {count}
-                  {st ? (st === "http_429" ? " (http_429 — rate limited)" : ` (${st})`) : ""}
+                  {stateLabel ? ` (${stateLabel}${partialNote}${retryNote})` : ""}
                 </span>
               );
             })}

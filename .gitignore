@@ -21,6 +21,8 @@ frontend/dist/
 .cache/
 backend/cache/
 .pytest_cache/
+papers/
+backend/tests/fixtures/pdfs/
 
 # Additional environment files
 .env.*
@@ -32,4 +34,7 @@ backend/cache/
 .idea/
 
 # Logs
-*.log
+*.logbackend/.env
+frontend/tsconfig.tsbuildinfo
+backend/.env
+frontend/tsconfig.tsbuildinfo

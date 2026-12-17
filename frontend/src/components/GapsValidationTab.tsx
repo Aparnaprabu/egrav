@@ -383,17 +383,80 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                         ))}
                       </div>
                     )}
-                    {proposed?.evidence_passage_ids && proposed.evidence_passage_ids.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {proposed.evidence_passage_ids.map((pid) => (
-                          <span
-                            key={pid}
-                            className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
-                          >
-                            {pid}
-                          </span>
-                        ))}
-                      </div>
+                    {(() => {
+                      const allProv = proposed?.provenance_refs || [];
+                      const validProv = allProv.filter((r) => r.valid !== false);
+                      const invalidProv = allProv.filter((r) => r.valid === false);
+                      const fallbackPids = proposed?.evidence_passage_ids || [];
+                      const rejectedQvs = (proposed?.quote_verifications || []).filter(
+                        (qv) => qv.verification_status === "unverified_rejected"
+                      );
+                      return (
+                        <>
+                          {(validProv.length > 0 || (!allProv.length && fallbackPids.length > 0)) && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {validProv.length > 0
+                                ? validProv.map((r, ri) => (
+                                    <span
+                                      key={ri}
+                                      className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
+                                    >
+                                      {r.passage_id || r.paper_id}
+                                      {r.page_number ? ` · p.${r.page_number}` : ""}
+                                      {r.section ? ` · ${r.section}` : ""}
+                                      {r.block_type && r.block_type !== "narrative" ? ` · ${r.block_type}` : ""}
+                                    </span>
+                                  ))
+                                : fallbackPids.map((pid, pi) => (
+                                    <span
+                                      key={`${pid}-${pi}`}
+                                      className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600"
+                                    >
+                                      {pid}
+                                    </span>
+                                  ))}
+                            </div>
+                          )}
+                          {(invalidProv.length > 0 ||
+                            Boolean(proposed?.invalid_references?.length) ||
+                            rejectedQvs.length > 0) && (
+                            <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50/70 p-2 text-[11px] text-rose-800">
+                              <span className="font-semibold">
+                                Rejected / Invalid References (not counted as evidence):{" "}
+                              </span>
+                              {invalidProv.length > 0 && (
+                                <span className="inline-flex flex-wrap gap-1 align-middle">
+                                  {invalidProv.map((r, ri) => (
+                                    <span
+                                      key={ri}
+                                      className="rounded border border-rose-200 bg-rose-100 px-1.5 py-0.5 font-mono text-[10px] text-rose-800"
+                                    >
+                                      {r.passage_id || r.paper_id} (invalid)
+                                    </span>
+                                  ))}
+                                </span>
+                              )}
+                              {proposed?.invalid_references && proposed.invalid_references.length > 0 && (
+                                <p className="mt-1 font-mono text-[10px] text-rose-700">
+                                  {proposed.invalid_references.join(" · ")}
+                                </p>
+                              )}
+                              {rejectedQvs.length > 0 && (
+                                <p className="mt-1 text-[10px] italic text-rose-700">
+                                  Rejected quote(s):{" "}
+                                  {rejectedQvs.map((qv) => `"${qv.original_quote}"`).join(", ")}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                    {proposed?.comparative_links && proposed.comparative_links.length > 0 && (
+                      <p className="mt-1.5 text-[11px] text-slate-500">
+                        <span className="font-semibold text-slate-700">Comparative Lineage: </span>
+                        {proposed.comparative_links.join(" · ")}
+                      </p>
                     )}
                   </div>
 
@@ -427,7 +490,32 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                       </div>
                     )}
 
-                    {gap.source_statuses &&
+                    {gap.search_outcome_status && gap.search_outcome_status !== "reported" && (
+                      <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-2 text-[11px] text-slate-700">
+                        <span className="font-semibold">Search Outcome Status: </span>
+                        <span className="font-mono">{gap.search_outcome_status}</span>
+                      </p>
+                    )}
+                    {gap.sources_detailed_status && Object.keys(gap.sources_detailed_status).length > 0 ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px]">
+                        <span className="font-semibold text-slate-700">Adversarial Source Status:</span>
+                        {Object.entries(gap.sources_detailed_status).map(([src, det]) => {
+                          const isDeg = !["SUCCESS_WITH_RESULTS", "SUCCESS_ZERO_RESULTS"].includes(det.state);
+                          return (
+                            <span
+                              key={src}
+                              className={`rounded px-1.5 py-0.5 font-mono ${
+                                isDeg ? "bg-amber-100 text-amber-900" : "bg-white text-slate-700"
+                              }`}
+                            >
+                              {src}: {det.state} ({det.results_count ?? 0} raw
+                              {det.retry_after_seconds ? `, retry ${det.retry_after_seconds}s` : ""})
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      gap.source_statuses &&
                       Object.entries(gap.source_statuses).some(([, s]) => s !== "ok") && (
                         <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
                           <span className="font-semibold">Adversarial Source Status: </span>
@@ -436,7 +524,8 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                             .join(" · ")}{" "}
                           (continued with available providers)
                         </p>
-                      )}
+                      )
+                    )}
 
                     <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 text-xs text-amber-900">
                       <div className="flex items-center gap-1.5 font-semibold">
@@ -495,12 +584,12 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                     </p>
                   ) : (
                     <div className="grid gap-3 md:grid-cols-2">
-                      {gap.evidence_papers.map((ep) => {
+                      {gap.evidence_papers.map((ep, epIdx) => {
                         const rel = RELATION_STYLE[ep.relation] || RELATION_STYLE.contextual_only;
                         const tier = ep.domain_relevance ? DOMAIN_TIER_STYLE[ep.domain_relevance] : undefined;
                         return (
                           <div
-                            key={ep.paper_id}
+                            key={`${ep.paper_id}-${epIdx}`}
                             className={`rounded-xl border p-4 ${
                               ep.relation === "irrelevant"
                                 ? "border-slate-200 bg-slate-50/60 opacity-75"
@@ -583,13 +672,13 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
 
                             {ep.matched_passages.length > 0 && (
                               <div className="mt-2.5 space-y-1.5 border-t border-slate-100 pt-2">
-                                {ep.matched_passages.slice(0, 2).map((mp) => {
+                                {ep.matched_passages.slice(0, 2).map((mp, mpIdx) => {
                                   const nli = NLI_STYLE[mp.nli_label || "neutral"] || NLI_STYLE.neutral;
                                   const catKey = resolvePassageCategory(mp.evidence_category, ep.relation);
                                   const catStyle = PASSAGE_CAT_STYLE[catKey];
                                   return (
                                     <div
-                                      key={mp.passage_id}
+                                      key={`${mp.passage_id}-${mpIdx}`}
                                       className={`rounded-lg p-2 text-[11px] text-slate-600 ${
                                         catKey === "rejected_irrelevant"
                                           ? "border border-dashed border-zinc-300 bg-zinc-50"
@@ -599,6 +688,8 @@ export const GapsValidationTab: React.FC<{ report: EGRAVReport }> = ({ report })
                                       <div className="mb-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-slate-400">
                                         <span>
                                           {mp.passage_id} · {mp.section}
+                                          {mp.page_number ? ` · p.${mp.page_number}` : ""}
+                                          {mp.block_type && mp.block_type !== "narrative" ? ` · ${mp.block_type}` : ""}
                                         </span>
                                         <div className="flex flex-wrap items-center gap-1.5">
                                           <span

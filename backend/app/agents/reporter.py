@@ -29,6 +29,42 @@ def _passage_category_label(category: str | None, relation: str) -> str:
     return mapping.get(cat, "Contextual evidence")
 
 
+def _fmt_prov_refs(refs) -> str:
+    if not refs:
+        return "none"
+    parts = []
+    for r in refs[:4]:
+        if not getattr(r, "valid", True):
+            parts.append(f"{r.passage_id or r.paper_id} [INVALID]")
+            continue
+        segs = [r.passage_id or r.paper_id]
+        if r.page_number:
+            segs.append(f"p.{r.page_number}")
+        if r.section:
+            segs.append(r.section)
+        if r.block_type and r.block_type != "narrative":
+            segs.append(r.block_type)
+        parts.append(" | ".join(segs))
+    return "; ".join(parts)
+
+
+def _fmt_claim_summary(c) -> str:
+    prov = _fmt_prov_refs(getattr(c, "provenance_refs", []))
+    if prov == "none" and getattr(c, "passage_ids", None):
+        prov = ", ".join(c.passage_ids)
+    status_tag = f" [{c.claim_support_status}]" if getattr(c, "claim_support_status", None) else ""
+    attr_tag = f" ({c.attribution})" if getattr(c, "attribution", "unclear") != "unclear" else ""
+    quote_txt = ""
+    qvs = getattr(c, "quote_verifications", []) or []
+    verified_qv = next((q for q in qvs if q.verification_status in {"verified_exact", "verified_normalized"}), None)
+    if verified_qv:
+        ctx = verified_qv.context_snippet or verified_qv.original_quote
+        quote_txt = f' — quote: "{verified_qv.original_quote}" (context: "{ctx[:140]}")'
+    elif getattr(c, "evidence_quotes", None):
+        quote_txt = f' — quote: "{c.evidence_quotes[0]}"'
+    return f"{c.claim}{status_tag}{attr_tag} (`{prov}`){quote_txt}"
+
+
 def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
     req = state["request"]
     stats = state["discovery_stats"]
@@ -52,6 +88,10 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
             f"completed individual analysis. Failed paper(s): "
             + ", ".join(f"{fp.paper_id} ({fp.error_type}: {fp.reason[:100]})" for fp in failed_papers)
         )
+    src_status_parts = []
+    for k, v in stats.sources_breakdown.items():
+        st_lbl = (stats.sources_detailed_status.get(k) or {}).get("state") or stats.sources_status.get(k, "queried")
+        src_status_parts.append(f"{k}: {v} ({st_lbl})")
     lines.extend([
         "",
         "## 2. Literature Discovery Summary",
@@ -64,7 +104,7 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
         f"- **Final papers selected:** {stats.final_selected}",
         f"- **Access coverage:** {stats.full_text_pdfs_parsed} full-text PDF, {stats.partial_text_papers} partial-text PDF, {stats.abstract_only_papers} abstract-only",
         f"- **Indexed evidence passages:** {stats.total_passages_indexed}",
-        f"- **Source-wise retrieval status:** {', '.join(f'{k}: {v} ({stats.sources_status.get(k, "queried")})' for k, v in stats.sources_breakdown.items())}",
+        f"- **Source-wise retrieval status:** {', '.join(src_status_parts)}",
     ])
     if stats.selection_note:
         lines.append(f"- **Selection Note:** {stats.selection_note}")
@@ -72,11 +112,24 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
     lines.extend(["", "## 3. Retrieved Papers"])
     for p in papers:
         authors = ", ".join(p.authors[:4]) + (" et al." if len(p.authors) > 4 else "")
+        page_info = ""
+        if p.total_pages:
+            if p.content_pages_processed is not None:
+                ref_excl = p.reference_pages_excluded or 0
+                unproc = p.pages_not_processed or 0
+                page_info = f" | Pages: {p.content_pages_processed} content + {ref_excl} ref-excluded / {p.total_pages} total ({unproc} unprocessed)"
+            else:
+                proc = p.pages_processed if p.pages_processed is not None else p.total_pages
+                page_info = f" | Pages: {proc}/{p.total_pages}"
+            if p.extraction_complete is False:
+                page_info += " (incomplete)"
         line = (
             f"- **[{p.paper_id}] {p.title}** ({p.year or 'N/A'}) — {authors or 'Unknown authors'} | "
-            f"Sources: `{', '.join(p.sources_merged)}` | Access: `{p.access_type}` | [Link]({p.url})"
+            f"Sources: `{', '.join(p.sources_merged)}` | Access: `{p.access_type}`{page_info} | [Link]({p.url})"
         )
-        if p.full_text_failure_reason:
+        if p.truncation_reason:
+            line += f" *(Extraction note: {p.truncation_reason})*"
+        elif p.full_text_failure_reason:
             line += f" *(Full-text note: {p.full_text_failure_reason})*"
         lines.append(line)
 
@@ -90,19 +143,51 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
         lines.append(f"- **Models & Algorithms:** {'; '.join(ex.models_and_algorithms)}")
         lines.append(f"- **Datasets Used:** {'; '.join(ex.datasets_used)}")
         lines.append(f"- **Evaluation Metrics:** {'; '.join(ex.evaluation_metrics)}")
-        lines.append(f"- **Own Experimental Results:** {'; '.join(ex.own_experimental_results)}")
-        if ex.quoted_literature_results:
+        if ex.attributed_results:
+            own_parts = [
+                f"{ar.text} [`{ar.attribution}` | `{_fmt_prov_refs(ar.provenance_refs)}`]"
+                for ar in ex.attributed_results
+                if ar.attribution != "cited_literature"
+            ]
+            cited_parts = [
+                f"{ar.text} [`{ar.attribution}` | `{_fmt_prov_refs(ar.provenance_refs)}`]"
+                for ar in ex.attributed_results
+                if ar.attribution == "cited_literature"
+            ]
             lines.append(
-                f"- **Quoted Literature Results (from other studies):** {'; '.join(ex.quoted_literature_results)}"
+                f"- **Own Experimental Results:** {'; '.join(own_parts) if own_parts else '; '.join(ex.own_experimental_results)}"
             )
-        lim_str = "; ".join(
-            f"{l.claim} (`{', '.join(l.passage_ids) or 'abstract'}`)" for l in ex.limitations
-        )
+            if cited_parts:
+                lines.append(f"- **Cited Literature Results (from other studies):** {'; '.join(cited_parts)}")
+            elif ex.quoted_literature_results:
+                lines.append(
+                    f"- **Quoted Literature Results (from other studies):** {'; '.join(ex.quoted_literature_results)}"
+                )
+        else:
+            lines.append(f"- **Own Experimental Results:** {'; '.join(ex.own_experimental_results)}")
+            if ex.quoted_literature_results:
+                lines.append(
+                    f"- **Quoted Literature Results (from other studies):** {'; '.join(ex.quoted_literature_results)}"
+                )
+        if ex.missing_info_reasons:
+            miss_str = "; ".join(
+                f"{fld}: `{ex.field_statuses.get(fld, 'not_reported_in_paper')}` ({rsn})"
+                for fld, rsn in ex.missing_info_reasons.items()
+            )
+            lines.append(f"- **Missing-Information Status:** {miss_str}")
+        lim_str = "; ".join(_fmt_claim_summary(l) for l in ex.limitations)
         lines.append(f"- **Limitations:** {lim_str}")
-        fut_str = "; ".join(
-            f"{f.claim} (`{', '.join(f.passage_ids) or 'abstract'}`)" for f in ex.future_directions
-        )
+        fut_str = "; ".join(_fmt_claim_summary(f) for f in ex.future_directions)
         lines.append(f"- **Future Research Directions:** {fut_str}")
+        if ex.key_findings:
+            kf_str = "; ".join(_fmt_claim_summary(kf) for kf in ex.key_findings)
+            lines.append(f"- **Key Findings:** {kf_str}")
+        if ex.rejected_claims:
+            rej_str = "; ".join(
+                f"{rc.claim} (`{rc.claim_support_status}`: {rc.support_reason or 'unverified'})"
+                for rc in ex.rejected_claims
+            )
+            lines.append(f"- **Unverified / Audited Claims:** {rej_str}")
         lines.append("")
 
     if failed_papers:
@@ -138,6 +223,12 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
         )
     if comp.evidence_citations:
         lines.append("- **Comparative Evidence Citations:** " + "; ".join(comp.evidence_citations))
+    if comp.validated_citations:
+        val_str = "; ".join(_fmt_prov_refs([r]) for r in comp.validated_citations if r.valid)
+        if val_str:
+            lines.append(f"- **Validated Citation Provenance:** {val_str}")
+    if comp.invalid_citations:
+        lines.append(f"- **Invalid / Unresolved Citations:** {'; '.join(comp.invalid_citations)}")
     if comp.shared_limitations:
         lines.append("\n**Shared Limitations:**")
         for sl in comp.shared_limitations:
@@ -148,7 +239,21 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
         lines.append("| Dimension | Cross-Paper Synthesis | " + " | ".join(paper_ids) + " |")
         lines.append("|---|---|" + "|".join(["---"] * len(paper_ids)) + "|")
         for row in comp.comparison_matrix:
-            cells = [row.paper_notes.get(pid, "Not reported").replace("|", "/") for pid in paper_ids]
+            cells = []
+            for pid in paper_ids:
+                note = row.paper_notes.get(pid, "Not reported").replace("|", "/")
+                miss = (row.paper_missing_status or {}).get(pid)
+                provs = (row.paper_provenance or {}).get(pid) or []
+                suffix_parts = []
+                if miss and miss != "reported":
+                    suffix_parts.append(f"`{miss}`")
+                if provs:
+                    prov_str = _fmt_prov_refs(provs[:2]).replace("|", "/")
+                    if prov_str != "none":
+                        suffix_parts.append(f"`{prov_str}`")
+                if suffix_parts:
+                    note = f"{note} ({' · '.join(suffix_parts)})"
+                cells.append(note)
             lines.append(
                 f"| {row.dimension} | {row.synthesis.replace('|', '/')} | " + " | ".join(cells) + " |"
             )
@@ -163,11 +268,17 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
                     f"### [{pg.gap_id}] {pg.title}",
                     f"- **Original Gap Statement:** {pg.description}",
                     f"- **Supporting Papers:** {', '.join(pg.evidence_paper_ids) or 'None cited'}",
-                    f"- **Relevant Passages:** {', '.join(pg.evidence_passage_ids) or 'None cited'}",
+                    f"- **Relevant Passages:** {_fmt_prov_refs(pg.provenance_refs) if pg.provenance_refs else (', '.join(pg.evidence_passage_ids) or 'None cited')}",
+                    f"- **Comparative Lineage:** {'; '.join(pg.comparative_links) or 'Derived from cross-paper matrix'}",
                     f"- **What Existing Studies Addressed:** {pg.already_addressed_summary or pg.rationale}",
                     f"- **What Remains Insufficiently Investigated:** {pg.insufficiently_investigated_summary or pg.description}",
                     f"- **Potential Research Direction:** {pg.potential_research_direction or 'See validation recommendations'}",
                     f"- **Initial Confidence:** {int(pg.initial_confidence * 100)}% — {pg.uncertainty_notes}",
+                    *(
+                        [f"- **Invalid / Unverified References:** {'; '.join(pg.invalid_references)}"]
+                        if pg.invalid_references
+                        else []
+                    ),
                     "",
                 ]
             )
@@ -187,7 +298,15 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
                 f"{vg.excluded_leakage_papers} initial-corpus excluded; {vg.excluded_irrelevant_papers} irrelevant excluded)"
             )
             lines.append(f"- **Adversarial Queries:** `{'` | `'.join(vg.search_queries_used)}`")
-            if vg.source_statuses:
+            if vg.search_outcome_status:
+                lines.append(f"- **Search Outcome Status:** `{vg.search_outcome_status}`")
+            if vg.sources_detailed_status:
+                src_parts = [
+                    f"{k}: {d.get('state', 'unknown')} ({d.get('results_count', 0)} raw)"
+                    for k, d in vg.sources_detailed_status.items()
+                ]
+                lines.append(f"- **Adversarial Source Status:** {', '.join(src_parts)}")
+            elif vg.source_statuses:
                 degraded = [f"{k}: {v}" for k, v in vg.source_statuses.items() if v != "ok"]
                 if degraded:
                     lines.append(
@@ -281,15 +400,25 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
         for pid in init_pids[:3]:
             if pid in passage_lookup:
                 psg = passage_lookup[pid]
+                init_loc = [psg.section]
+                if psg.page_number:
+                    init_loc.append(f"p.{psg.page_number}")
+                if psg.block_type and psg.block_type != "narrative":
+                    init_loc.append(psg.block_type)
                 lines.append(
-                    f"  - `[Initial supporting evidence]` `{pid}` ({psg.section}): \"{psg.text[:240]}\""
+                    f"  - `[Initial supporting evidence]` `{pid}` (`{' | '.join(init_loc)}`): \"{psg.text[:240]}\""
                 )
         for ep in vg.evidence_papers:
             for mp in ep.matched_passages[:2]:
                 cat_label = _passage_category_label(mp.evidence_category, ep.relation)
                 audit_suffix = " (excluded from accepted evidence)" if cat_label == "Rejected irrelevant evidence" else ""
+                loc_parts = [mp.section]
+                if mp.page_number:
+                    loc_parts.append(f"p.{mp.page_number}")
+                if mp.block_type and mp.block_type != "narrative":
+                    loc_parts.append(mp.block_type)
                 lines.append(
-                    f"  - `[{cat_label}]` `{mp.passage_id}` (`{ep.paper_id}`, `{mp.nli_label}`, sim={mp.similarity_score:.2f}){audit_suffix}: \"{mp.quote}\""
+                    f"  - `[{cat_label}]` `{mp.passage_id}` (`{ep.paper_id}`, `{' | '.join(loc_parts)}`, `{mp.nli_label}`, sim={mp.similarity_score:.2f}){audit_suffix}: \"{mp.quote}\""
                 )
         lines.append("")
 
@@ -299,7 +428,11 @@ def _build_markdown_report(state: EGRAVState, executive_summary: str) -> str:
         f"{stats.partial_text_papers} partial-text PDF(s), and "
         f"{stats.abstract_only_papers} abstract-only paper(s). Abstract-only studies restrict full experimental verification."
     )
-    failed_disc = [f"{k}: {v}" for k, v in (stats.sources_status or {}).items() if v != "ok"]
+    failed_disc = []
+    for k, v in (stats.sources_status or {}).items():
+        if v != "ok":
+            dstate = (stats.sources_detailed_status.get(k) or {}).get("state")
+            failed_disc.append(f"{k}: {dstate or v} ({v})" if dstate else f"{k}: {v}")
     if failed_disc:
         lines.append(
             f"- **Scholarly Source Warnings:** {', '.join(failed_disc)}. Pipeline continued with available scholarly sources without fabricating missing records."
