@@ -1,6 +1,138 @@
 import React, { useState } from "react";
 import { BookOpen, ExternalLink, FileText, Search } from "lucide-react";
-import { EGRAVReport } from "../types";
+import { EGRAVReport, EvidenceClaim, ProvenanceRef } from "../types";
+
+const ATTR_LABEL: Record<string, { label: string; cls: string }> = {
+  own_finding: { label: "Own Finding", cls: "bg-emerald-50 text-emerald-700" },
+  comparative_benchmark: { label: "Comparative Benchmark", cls: "bg-blue-50 text-blue-700" },
+  cited_literature: { label: "Cited Literature", cls: "bg-slate-100 text-slate-700" },
+  unclear: { label: "Attribution Unclear", cls: "bg-slate-100 text-slate-500" },
+};
+
+const SUPPORT_LABEL: Record<string, { label: string; cls: string }> = {
+  supported: { label: "Supported", cls: "bg-emerald-100 text-emerald-800" },
+  quote_verified_claim_unverified: { label: "Quote OK / Claim Unverified", cls: "bg-amber-100 text-amber-800" },
+  unverified_rejected: { label: "Unverified", cls: "bg-rose-100 text-rose-800" },
+};
+
+const SEMANTIC_OUTCOME_LABEL: Record<string, { label: string; cls: string }> = {
+  supported: { label: "Supported", cls: "bg-emerald-100 text-emerald-800" },
+  partially_supported: { label: "Partially Supported", cls: "bg-amber-100 text-amber-900 border border-amber-300" },
+  contradicted: { label: "Contradicted", cls: "bg-rose-100 text-rose-800 border border-rose-300" },
+  unverified_insufficient_evidence: {
+    label: "Unverified / Insufficient Evidence",
+    cls: "bg-amber-100 text-amber-800",
+  },
+};
+
+const INVALID_PROV_CLS = "border border-rose-200 bg-rose-100 text-rose-800";
+
+const formatProvTag = (r: ProvenanceRef) => {
+  if (r.valid === false) return `${r.passage_id || r.paper_id} (invalid)`;
+  const parts = [r.passage_id || r.paper_id];
+  if (r.page_number) parts.push(`p.${r.page_number}`);
+  if (r.section) parts.push(r.section);
+  if (r.block_type && r.block_type !== "narrative") parts.push(r.block_type);
+  return parts.join(" · ");
+};
+
+const renderClaimMeta = (claim: EvidenceClaim, badgeCls: string) => {
+  const verifiedQv = claim.quote_verifications?.find(
+    (q) => q.verification_status === "verified_exact" || q.verification_status === "verified_normalized"
+  );
+  const quoteText = verifiedQv?.original_quote || claim.evidence_quotes?.[0];
+  const sup = claim.semantic_outcome
+    ? SEMANTIC_OUTCOME_LABEL[claim.semantic_outcome] ||
+      (claim.claim_support_status ? SUPPORT_LABEL[claim.claim_support_status] : undefined)
+    : claim.claim_support_status
+    ? SUPPORT_LABEL[claim.claim_support_status]
+    : undefined;
+  const attr = claim.attribution && claim.attribution !== "unclear" ? ATTR_LABEL[claim.attribution] : undefined;
+  const isAccepted =
+    claim.claim_support_status === "supported" || claim.semantic_outcome === "supported";
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-medium text-slate-900">{claim.claim}</span>
+        {sup && (
+          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${sup.cls}`}>
+            {sup.label}
+          </span>
+        )}
+        {claim.nli_summary?.conflicting_evidence && (
+          <span className="rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800">
+            Conflicting Passages
+          </span>
+        )}
+        {claim.nli_summary?.status && claim.nli_summary.status !== "available" && (
+          <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+            NLI {claim.nli_summary.status}
+          </span>
+        )}
+        {attr && (
+          <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${attr.cls}`}>
+            {attr.label}
+          </span>
+        )}
+        {claim.provenance_refs && claim.provenance_refs.length > 0
+          ? claim.provenance_refs.map((r, ri) => (
+              <span
+                key={ri}
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                  r.valid === false ? INVALID_PROV_CLS : badgeCls
+                }`}
+              >
+                {formatProvTag(r)}
+              </span>
+            ))
+          : (claim.passage_ids || []).map((pid, pi) => (
+              <span key={`${pid}-${pi}`} className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${badgeCls}`}>
+                {pid}
+              </span>
+            ))}
+      </div>
+      {quoteText && (
+        <p className="italic text-slate-600">
+          &ldquo;{quoteText}&rdquo;
+          {verifiedQv?.context_snippet && verifiedQv.context_snippet !== quoteText && (
+            <span className="ml-1 not-italic text-[11px] text-slate-500">
+              (Context: {verifiedQv.context_snippet})
+            </span>
+          )}
+        </p>
+      )}
+      {claim.rejected_quotes && claim.rejected_quotes.length > 0 && (
+        <p className="text-[11px] text-rose-700">
+          Rejected quote(s): {claim.rejected_quotes.map((rq) => `"${rq}"`).join(", ")}
+        </p>
+      )}
+      {claim.clause_assessments && claim.clause_assessments.length > 1 && (
+        <ul className="space-y-0.5 pl-3 text-[11px] text-slate-600">
+          {claim.clause_assessments.map((ca, ci) => (
+            <li key={ci} className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`rounded px-1 py-0.2 font-mono text-[9px] font-semibold ${
+                  ca.outcome === "supported"
+                    ? "bg-emerald-50 text-emerald-700"
+                    : ca.outcome === "contradicted"
+                    ? "bg-rose-100 text-rose-800"
+                    : "bg-amber-50 text-amber-800"
+                }`}
+              >
+                {ca.outcome}
+              </span>
+              <span>{ca.clause_text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {claim.support_reason && !isAccepted && (
+        <p className="text-[11px] text-amber-800">{claim.support_reason}</p>
+      )}
+    </>
+  );
+};
 
 export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
   const [selectedId, setSelectedId] = useState<string>(report.papers[0]?.paper_id || "");
@@ -19,6 +151,21 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
   const selectedExtraction = selectedPaper
     ? extractionMap.get(selectedPaper.paper_id)
     : undefined;
+  const selectedFailure = selectedPaper
+    ? report.failed_papers?.find((fp) => fp.paper_id === selectedPaper.paper_id)
+    : undefined;
+
+  const renderFieldStatus = (fieldKey: string) => {
+    const st = selectedExtraction?.field_statuses?.[fieldKey];
+    const rsn = selectedExtraction?.missing_info_reasons?.[fieldKey];
+    if (!st || st === "reported") return null;
+    return (
+      <p className="mt-1.5 font-mono text-[10px] text-amber-800">
+        {st}
+        {rsn ? ` — ${rsn}` : ""}
+      </p>
+    );
+  };
 
   return (
     <div className="grid gap-5 lg:grid-cols-12">
@@ -123,9 +270,23 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                 <p className="mt-1 text-xs text-slate-500">
                   {selectedPaper.authors.join(", ") || "Authors unavailable"}
                 </p>
-                {selectedPaper.full_text_failure_reason && (
+                {Boolean(selectedPaper.total_pages) && (
+                  <p className="mt-1 font-mono text-[11px] text-slate-500">
+                    {selectedPaper.content_pages_processed !== undefined &&
+                    selectedPaper.content_pages_processed !== null
+                      ? `Pages: ${selectedPaper.content_pages_processed} content + ${
+                          selectedPaper.reference_pages_excluded || 0
+                        } ref-excluded / ${selectedPaper.total_pages} total (${
+                          selectedPaper.pages_not_processed || 0
+                        } unprocessed)`
+                      : `Pages: ${selectedPaper.pages_processed ?? selectedPaper.total_pages}/${
+                          selectedPaper.total_pages
+                        }`}
+                  </p>
+                )}
+                {(selectedPaper.truncation_reason || selectedPaper.full_text_failure_reason) && (
                   <p className="mt-1.5 rounded-lg border border-amber-200 bg-amber-50/60 px-2.5 py-1 text-[11px] text-amber-900">
-                    Access limitation: {selectedPaper.full_text_failure_reason}
+                    Access limitation: {selectedPaper.truncation_reason || selectedPaper.full_text_failure_reason}
                   </p>
                 )}
               </div>
@@ -155,6 +316,18 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
               </div>
             </div>
 
+            {!selectedExtraction && selectedFailure && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 text-xs text-rose-900">
+                <p className="font-semibold">
+                  Individual Paper Analysis Failed ({selectedFailure.error_type} on {selectedFailure.provider}/{selectedFailure.model})
+                </p>
+                <p className="mt-1">{selectedFailure.reason}</p>
+                <p className="mt-1 font-mono text-[10px] text-rose-700">
+                  Status: extraction_failed (no structured fields fabricated)
+                </p>
+              </div>
+            )}
+
             {selectedExtraction && (
               <div className="space-y-3 border-t border-slate-200 pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -176,16 +349,17 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                 </div>
                 <p className="text-sm text-slate-700">{selectedExtraction.problem_addressed}</p>
 
-                {selectedExtraction.research_objectives.length > 0 && (
+                {Boolean(selectedExtraction.research_objectives?.length) && (
                   <div className="rounded-xl bg-slate-50 p-3">
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                       Research Objectives
                     </h4>
                     <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
-                      {selectedExtraction.research_objectives.map((o, i) => (
+                      {(selectedExtraction.research_objectives || []).map((o, i) => (
                         <li key={i}>{o}</li>
                       ))}
                     </ul>
+                    {renderFieldStatus("research_objectives")}
                   </div>
                 )}
 
@@ -195,12 +369,31 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                       Methodologies
                     </h4>
                     <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
-                      {selectedExtraction.methodologies.length ? (
+                      {selectedExtraction.attributed_methodologies?.length ? (
+                        selectedExtraction.attributed_methodologies.map((m, i) => (
+                          <li key={i}>
+                            <span>{m.text}</span>
+                            {m.provenance_refs?.slice(0, 2).map((ref, ri) => (
+                              <span
+                                key={ri}
+                                className={`ml-1 rounded px-1 py-0.5 font-mono text-[10px] ${
+                                  ref.valid === false
+                                    ? INVALID_PROV_CLS
+                                    : "bg-slate-200 text-slate-700"
+                                }`}
+                              >
+                                {formatProvTag(ref)}
+                              </span>
+                            ))}
+                          </li>
+                        ))
+                      ) : selectedExtraction.methodologies?.length ? (
                         selectedExtraction.methodologies.map((m, i) => <li key={i}>{m}</li>)
                       ) : (
                         <li>Not reported in available text</li>
                       )}
                     </ul>
+                    {renderFieldStatus("methodologies")}
                   </div>
 
                   <div className="rounded-xl bg-slate-50 p-3">
@@ -214,6 +407,7 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                         <li>Not reported in available text</li>
                       )}
                     </ul>
+                    {renderFieldStatus("models_and_algorithms")}
                   </div>
 
                   <div className="rounded-xl bg-slate-50 p-3">
@@ -221,12 +415,31 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                       Datasets Used
                     </h4>
                     <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
-                      {selectedExtraction.datasets_used.length ? (
+                      {selectedExtraction.attributed_datasets?.length ? (
+                        selectedExtraction.attributed_datasets.map((d, i) => (
+                          <li key={i}>
+                            <span>{d.text}</span>
+                            {d.provenance_refs?.slice(0, 2).map((ref, ri) => (
+                              <span
+                                key={ri}
+                                className={`ml-1 rounded px-1 py-0.5 font-mono text-[10px] ${
+                                  ref.valid === false
+                                    ? INVALID_PROV_CLS
+                                    : "bg-slate-200 text-slate-700"
+                                }`}
+                              >
+                                {formatProvTag(ref)}
+                              </span>
+                            ))}
+                          </li>
+                        ))
+                      ) : selectedExtraction.datasets_used?.length ? (
                         selectedExtraction.datasets_used.map((d, i) => <li key={i}>{d}</li>)
                       ) : (
                         <li>Not reported in available text</li>
                       )}
                     </ul>
+                    {renderFieldStatus("datasets_used")}
                   </div>
 
                   <div className="rounded-xl bg-slate-50 p-3">
@@ -234,38 +447,92 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                       Evaluation Metrics
                     </h4>
                     <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
-                      {selectedExtraction.evaluation_metrics?.length ? (
+                      {selectedExtraction.attributed_metrics?.length ? (
+                        selectedExtraction.attributed_metrics.map((m, i) => (
+                          <li key={i}>
+                            <span>{m.text}</span>
+                            {m.provenance_refs?.slice(0, 2).map((ref, ri) => (
+                              <span
+                                key={ri}
+                                className={`ml-1 rounded px-1 py-0.5 font-mono text-[10px] ${
+                                  ref.valid === false
+                                    ? INVALID_PROV_CLS
+                                    : "bg-slate-200 text-slate-700"
+                                }`}
+                              >
+                                {formatProvTag(ref)}
+                              </span>
+                            ))}
+                          </li>
+                        ))
+                      ) : selectedExtraction.evaluation_metrics?.length ? (
                         selectedExtraction.evaluation_metrics.map((m, i) => <li key={i}>{m}</li>)
                       ) : (
                         <li>Not reported in available text</li>
                       )}
                     </ul>
+                    {renderFieldStatus("evaluation_metrics")}
                   </div>
                 </div>
 
-                {(selectedExtraction.own_experimental_results?.length ||
-                  selectedExtraction.experimental_results.length > 0) && (
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                        Own Experimental Results
-                      </h4>
-                      {selectedExtraction.paper_type && (
-                        <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
-                          {selectedExtraction.paper_type}
-                        </span>
+                {Boolean(
+                  selectedExtraction.own_experimental_results?.length ||
+                    selectedExtraction.experimental_results?.length
+                ) && (() => {
+                  const ownAttributed = (selectedExtraction.attributed_results || []).filter(
+                    (r) => r.attribution !== "cited_literature"
+                  );
+                  const fallbackOwn = selectedExtraction.own_experimental_results?.length
+                    ? selectedExtraction.own_experimental_results
+                    : selectedExtraction.experimental_results || [];
+                  return (
+                    <div className="rounded-xl bg-slate-50 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                          Own Experimental Results
+                        </h4>
+                        {selectedExtraction.paper_type && (
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                            {selectedExtraction.paper_type}
+                          </span>
+                        )}
+                      </div>
+                      <ul className="mt-1.5 list-disc space-y-1.5 pl-4 text-xs text-slate-700">
+                        {ownAttributed.length > 0
+                          ? ownAttributed.map((r, i) => {
+                              const badge = ATTR_LABEL[r.attribution] || ATTR_LABEL.unclear;
+                              return (
+                                <li key={i} className="space-y-0.5">
+                                  <span>{r.text}</span>{" "}
+                                  <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
+                                    {badge.label}
+                                  </span>
+                                  {r.provenance_refs?.map((ref, ri) => (
+                                    <span
+                                      key={ri}
+                                      className={`ml-1 rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                                        ref.valid === false
+                                          ? INVALID_PROV_CLS
+                                          : "bg-slate-200 text-slate-700"
+                                      }`}
+                                    >
+                                      {formatProvTag(ref)}
+                                    </span>
+                                  ))}
+                                </li>
+                              );
+                            })
+                          : fallbackOwn.map((r, i) => <li key={i}>{r}</li>)}
+                      </ul>
+                      {selectedExtraction.missing_info_reasons?.own_experimental_results && (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Status: {selectedExtraction.field_statuses?.own_experimental_results} —{" "}
+                          {selectedExtraction.missing_info_reasons.own_experimental_results}
+                        </p>
                       )}
                     </div>
-                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs text-slate-700">
-                      {(selectedExtraction.own_experimental_results?.length
-                        ? selectedExtraction.own_experimental_results
-                        : selectedExtraction.experimental_results
-                      ).map((r, i) => (
-                        <li key={i}>{r}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {selectedExtraction.quoted_literature_results &&
                   selectedExtraction.quoted_literature_results.length > 0 && (
@@ -281,56 +548,68 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                     </div>
                   )}
 
-                {selectedExtraction.limitations.length > 0 && (
+                {Boolean(selectedExtraction.limitations?.length) && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3">
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-800">
                       Evidence-Linked Limitations
                     </h4>
                     <ul className="mt-2 space-y-2 text-xs text-slate-700">
-                      {selectedExtraction.limitations.map((lim, i) => (
+                      {(selectedExtraction.limitations || []).map((lim, i) => (
                         <li key={i} className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-medium text-slate-900">{lim.claim}</span>
-                            {lim.passage_ids.map((pid) => (
-                              <span
-                                key={pid}
-                                className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900"
-                              >
-                                {pid}
-                              </span>
-                            ))}
-                          </div>
-                          {lim.evidence_quotes[0] && (
-                            <p className="italic text-slate-600">&ldquo;{lim.evidence_quotes[0]}&rdquo;</p>
-                          )}
+                          {renderClaimMeta(lim, "bg-amber-100 text-amber-900")}
+                        </li>
+                      ))}
+                    </ul>
+                    {renderFieldStatus("limitations")}
+                  </div>
+                )}
+
+                {Boolean(selectedExtraction.future_directions?.length) && (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/30 p-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-blue-800">
+                      Future Research Directions
+                    </h4>
+                    <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
+                      {(selectedExtraction.future_directions || []).map((fut, i) => (
+                        <li key={i} className="space-y-1">
+                          {renderClaimMeta(fut, "bg-blue-100 text-blue-900")}
+                        </li>
+                      ))}
+                    </ul>
+                    {renderFieldStatus("future_directions")}
+                  </div>
+                )}
+
+                {Boolean(selectedExtraction.key_findings?.length) && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/30 p-3">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-800">
+                      Key Findings
+                    </h4>
+                    <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
+                      {(selectedExtraction.key_findings || []).map((kf, i) => (
+                        <li key={i} className="space-y-1">
+                          {renderClaimMeta(kf, "bg-emerald-100 text-emerald-900")}
                         </li>
                       ))}
                     </ul>
                   </div>
                 )}
 
-                {selectedExtraction.future_directions.length > 0 && (
-                  <div className="rounded-xl border border-blue-200 bg-blue-50/30 p-3">
-                    <h4 className="text-xs font-semibold uppercase tracking-wider text-blue-800">
-                      Future Research Directions
-                    </h4>
-                    <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
-                      {selectedExtraction.future_directions.map((fut, i) => (
-                        <li key={i} className="flex flex-wrap items-center gap-1.5">
-                          <span>{fut.claim}</span>
-                          {fut.passage_ids.map((pid) => (
-                            <span
-                              key={pid}
-                              className="rounded bg-blue-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-blue-900"
-                            >
-                              {pid}
-                            </span>
-                          ))}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                {selectedExtraction.rejected_claims &&
+                  selectedExtraction.rejected_claims.length > 0 && (
+                    <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-rose-800">
+                        Unverified / Audited Claims ({selectedExtraction.rejected_claims.length})
+                      </h4>
+                      <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
+                        {selectedExtraction.rejected_claims.map((rc, i) => (
+                          <li key={i} className="space-y-1">
+                            {renderClaimMeta(rc, "bg-rose-100 text-rose-900")}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
               </div>
             )}
 
@@ -341,16 +620,23 @@ export const PapersTab: React.FC<{ report: EGRAVReport }> = ({ report }) => {
                 Indexed Evidence Passages ({selectedPaper.passages.length})
               </h4>
               <div className="mt-2 max-h-64 space-y-2 overflow-y-auto pr-1">
-                {selectedPaper.passages.map((psg) => (
+                {(selectedPaper.passages || []).map((psg, psgIdx) => (
                   <div
-                    key={psg.passage_id}
+                    key={`${psg.passage_id}-${psgIdx}`}
                     className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-700"
                   >
                     <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-slate-500">
                       <span>
                         {psg.passage_id} · {psg.section}
+                        {psg.block_type && psg.block_type !== "narrative" ? ` · ${psg.block_type}` : ""}
+                        {psg.extraction_source === "ocr" ? " · OCR" : ""}
                       </span>
-                      {psg.page_number && <span>p.{psg.page_number}</span>}
+                      {Boolean(psg.page_number) && (
+                        <span>
+                          p.{psg.page_number}
+                          {psg.page_end && psg.page_end !== psg.page_number ? `-${psg.page_end}` : ""}
+                        </span>
+                      )}
                     </div>
                     <p className="leading-relaxed">{psg.text}</p>
                   </div>

@@ -126,16 +126,92 @@ export const ComparisonTab: React.FC<{ report: EGRAVReport }> = ({ report }) => 
                       {row.dimension}
                     </td>
                     <td className="p-3 min-w-[220px] text-slate-700">{row.synthesis}</td>
-                    {paperIds.map((pid) => (
-                      <td key={pid} className="p-3 min-w-[160px] text-slate-600">
-                        {row.paper_notes[pid] || "—"}
-                      </td>
-                    ))}
+                    {paperIds.map((pid) => {
+                      const provs = row.paper_provenance?.[pid] || [];
+                      const miss = row.paper_missing_status?.[pid];
+                      return (
+                        <td key={pid} className="p-3 min-w-[160px] text-slate-600">
+                          <div>{row.paper_notes[pid] || "—"}</div>
+                          {(provs.length > 0 || (miss && miss !== "reported")) && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {miss && miss !== "reported" && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                                    miss === "extraction_failed"
+                                      ? "border border-rose-200 bg-rose-50 text-rose-800"
+                                      : "bg-amber-50 text-amber-800"
+                                  }`}
+                                >
+                                  {miss}
+                                </span>
+                              )}
+                              {provs.slice(0, 2).map((r, ri) => (
+                                <span
+                                  key={ri}
+                                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                                    r.valid === false
+                                      ? "border border-rose-200 bg-rose-100 text-rose-800"
+                                      : "bg-slate-100 text-slate-600"
+                                  }`}
+                                >
+                                  {r.passage_id || r.paper_id}
+                                  {r.page_number ? ` · p.${r.page_number}` : ""}
+                                  {r.valid === false ? " (invalid)" : ""}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Comparative Evidence Citations & Provenance Audit */}
+      {((comp.validated_citations?.length ?? 0) > 0 ||
+        (comp.invalid_citations?.length ?? 0) > 0 ||
+        (comp.evidence_citations?.length ?? 0) > 0) && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Comparative Evidence Citations &amp; Provenance
+          </h3>
+          {comp.validated_citations && comp.validated_citations.length > 0 ? (
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {comp.validated_citations.map((r, ri) => (
+                <span
+                  key={ri}
+                  className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                    r.valid === false
+                      ? "bg-rose-100 text-rose-800"
+                      : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {r.passage_id || r.paper_id}
+                  {r.page_number ? ` · p.${r.page_number}` : ""}
+                  {r.section ? ` · ${r.section}` : ""}
+                  {r.block_type && r.block_type !== "narrative" ? ` · ${r.block_type}` : ""}
+                  {r.valid === false ? " (invalid)" : ""}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-slate-600">
+              {(comp.evidence_citations || []).map((c, i) => (
+                <li key={i}>{c}</li>
+              ))}
+            </ul>
+          )}
+          {comp.invalid_citations && comp.invalid_citations.length > 0 && (
+            <p className="mt-2.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              <span className="font-semibold">Unresolved Citations: </span>
+              {comp.invalid_citations.join("; ")}
+            </p>
+          )}
         </div>
       )}
     </div>

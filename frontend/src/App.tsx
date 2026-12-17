@@ -28,6 +28,11 @@ import { PapersTab } from "./components/PapersTab";
 import { PipelineProgress } from "./components/PipelineProgress";
 import { ReportTab } from "./components/ReportTab";
 import {
+  readSavedLlmConfig,
+  resolveLlmConfigFromHealth,
+  serializeLlmConfig,
+} from "./llmConfig";
+import {
   AgentStepState,
   EGRAVReport,
   HealthResponse,
@@ -63,40 +68,18 @@ export default function App() {
   const [fetchPdfs, setFetchPdfs] = useState(true);
   const [includeAblation, setIncludeAblation] = useState(true);
 
-  const [llmConfig, setLlmConfig] = useState<LLMConfig>(() => {
+  const initialLlmStateRef = useRef<{ config: LLMConfig; hasSaved: boolean } | null>(null);
+  if (initialLlmStateRef.current === null) {
+    let rawSaved: string | null = null;
     try {
-      const saved = localStorage.getItem("egrav_llm_config");
-      if (saved) {
-        const parsed = JSON.parse(saved) as Record<string, unknown>;
-        const provider = (parsed.provider as LLMConfig["provider"]) || "openai";
-        let model = typeof parsed.model === "string" && parsed.model ? parsed.model : "gpt-4o-mini";
-        if (provider === "gemini" && model === "gemini-2.5-flash") {
-          model = "gemini-3.5-flash-lite";
-        }
-        return {
-          provider,
-          model,
-          base_url: typeof parsed.base_url === "string" ? parsed.base_url : "",
-          temperature: typeof parsed.temperature === "number" ? parsed.temperature : 0.2,
-          fallback_enabled: Boolean(parsed.fallback_enabled),
-          fallback_provider:
-            typeof parsed.fallback_provider === "string" && parsed.fallback_provider
-              ? (parsed.fallback_provider as LLMConfig["fallback_provider"])
-              : undefined,
-          fallback_model: typeof parsed.fallback_model === "string" ? parsed.fallback_model : undefined,
-        };
-      }
+      rawSaved = localStorage.getItem("egrav_llm_config");
     } catch {
-      // ignore storage errors
+      rawSaved = null;
     }
-    return {
-      provider: "openai",
-      model: "gpt-4o-mini",
-      base_url: "",
-      temperature: 0.2,
-      fallback_enabled: false,
-    };
-  });
+    initialLlmStateRef.current = readSavedLlmConfig(rawSaved);
+  }
+  const hasSavedUserConfigRef = useRef<boolean>(initialLlmStateRef.current.hasSaved);
+  const [llmConfig, setLlmConfig] = useState<LLMConfig>(initialLlmStateRef.current.config);
   const [embeddingMode, setEmbeddingMode] = useState<string>(() => {
     return localStorage.getItem("egrav_embedding_mode") || "tfidf_faiss";
   });
@@ -114,17 +97,18 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    const safeConfig: LLMConfig = {
-      provider: llmConfig.provider,
-      model: llmConfig.model,
-      base_url: llmConfig.base_url || "",
-      temperature: llmConfig.temperature,
-      fallback_enabled: Boolean(llmConfig.fallback_enabled),
-      fallback_provider: llmConfig.fallback_provider,
-      fallback_model: llmConfig.fallback_model,
-    };
-    localStorage.setItem("egrav_llm_config", JSON.stringify(safeConfig));
+    if (!hasSavedUserConfigRef.current) return;
+    try {
+      localStorage.setItem("egrav_llm_config", serializeLlmConfig(llmConfig));
+    } catch {
+      // ignore storage errors
+    }
   }, [llmConfig]);
+
+  const handleChangeLlmConfig = (next: LLMConfig) => {
+    hasSavedUserConfigRef.current = true;
+    setLlmConfig(next);
+  };
 
   useEffect(() => {
     localStorage.setItem("egrav_embedding_mode", embeddingMode);
@@ -135,6 +119,9 @@ export default function App() {
       const [h, r] = await Promise.all([fetchHealth(), fetchRuns()]);
       setHealth(h);
       setRuns(r);
+      setLlmConfig((prev) =>
+        resolveLlmConfigFromHealth(prev, h, hasSavedUserConfigRef.current)
+      );
     } catch {
       // backend might still be booting
     }
@@ -534,7 +521,7 @@ export default function App() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         llmConfig={llmConfig}
-        onChangeLlmConfig={setLlmConfig}
+        onChangeLlmConfig={handleChangeLlmConfig}
         embeddingMode={embeddingMode}
         onChangeEmbeddingMode={setEmbeddingMode}
         health={health}
